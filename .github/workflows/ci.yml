@@ -101,7 +101,3 @@ jobs:
             echo "Publishing $pkg"
             dotnet nuget push "$pkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
           done
-          for sym in ./artifacts/*.snupkg; do
-            echo "Publishing symbols $sym"
-            dotnet nuget push "$sym" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
-          done
