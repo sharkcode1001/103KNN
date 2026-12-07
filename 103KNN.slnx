@@ -1,6 +1,11 @@
 <Solution>
   <Project Path="103KNN/103KNN.csproj" />
-  <Project Path="103KNN.Neuromorphic/103KNN.Neuromorphic.csproj" />
+  <Project Path="103KNN.Neuromorphic.Core/103KNN.Neuromorphic.Core.csproj" />
+  <Project Path="103KNN.Neuromorphic.Recurrent/103KNN.Neuromorphic.Recurrent.csproj" />
+  <Project Path="103KNN.Neuromorphic.Convolutional/103KNN.Neuromorphic.Convolutional.csproj" />
+  <Project Path="103KNN.Neuromorphic.Reservoir/103KNN.Neuromorphic.Reservoir.csproj" />
+  <Project Path="103KNN.Neuromorphic.Tasks/103KNN.Neuromorphic.Tasks.csproj" />
+  <Project Path="103KNN.Neuromorphic.Meta/103KNN.Neuromorphic.csproj" />
   <Project Path="103KNN.Neuromorphic.Tests/103KNN.Neuromorphic.Tests.csproj" />
   <Project Path="LibQuid/LibQuid.csproj" />
   <Project Path="NewNow/NewNow.csproj" />

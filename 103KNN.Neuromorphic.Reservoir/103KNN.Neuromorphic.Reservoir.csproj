@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <RootNamespace>_103KNN.Neuromorphic.Reservoir</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>103KNN.Neuromorphic.Reservoir</PackageId>
+    <Version>1.0.1-alpha.2</Version>
+    <Authors>Erisnel Lora Sugve</Authors>
+    <Company>sharkcode1001</Company>
+    <Copyright>Copyright (c) 2024-2026 Erisnel Lora Sugve</Copyright>
+    <Description>Liquid State Machine / Echo State Network (Reservoir Computing) with spiking neurons: Fixed random sparse reservoir, spectral radius control, echo state property, trainable readout layer only. Zero-backprop training for ultra-fast edge deployment. Requires 103KNN.Neuromorphic.Core.
+
+⚠️ EARLY ACCESS / RESEARCH PREVIEW: This package implements novel neuromorphic architectures under active development. APIs may change between minor versions. Not recommended for production-critical systems without thorough validation. See GitHub for known limitations and roadmap.</Description>
+    <PackageTags>snn;spiking-neural-network;neuromorphic;reservoir;liquid-state-machine;echo-state-network;reservoir-computing;edge-ai;dotnet;alpha;experimental;research</PackageTags>
+    <PackageProjectUrl>https://github.com/sharkcode1001/103KNN</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/sharkcode1001/103KNN</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <DebugType>portable</DebugType>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <Deterministic>true</Deterministic>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\103KNN.Neuromorphic.Core\103KNN.Neuromorphic.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Tasks" />
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

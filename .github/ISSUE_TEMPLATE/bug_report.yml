@@ -1,0 +1,86 @@
+name: Bug Report (Experimental)
+description: Report a bug in 103KNN Neuromorphic packages
+title: "[Bug] "
+labels: ["bug", "experimental"]
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **This is pre-release software (1.0.1-alpha.1).** Bugs and breaking changes are expected.
+        Please check [Known Limitations](https://github.com/sharkcode1001/103KNN/blob/main/CHANGELOG.md#known-limitations-experimental) first.
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: Affected Package(s)
+      multiple: true
+      options:
+        - 103KNN.Neuromorphic.Core
+        - 103KNN.Neuromorphic.Recurrent
+        - 103KNN.Neuromorphic.Convolutional
+        - 103KNN.Neuromorphic.Reservoir
+        - 103KNN.Neuromorphic.Tasks
+        - 103KNN.Neuromorphic (meta)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: framework
+    attributes:
+      label: Target Framework
+      options:
+        - net8.0
+        - net9.0
+        - net10.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: Clear and concise description of the bug
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction
+      description: Code snippet or steps to reproduce (include network config, data shapes, TrainStep/Predict calls)
+      placeholder: |
+        var net = new NeuromorphicFeedforwardNetwork(...);
+        net.TrainStep(batchInputs, batchTargets, 0.005f, 0.002f);
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: What actually happened (exception, NaN, wrong output, performance issue)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Stack Trace
+      description: Full exception, MSE progression, or metrics if applicable
+
+  - type: checkboxes
+    id: known
+    attributes:
+      label: Known Limitations Check
+      options:
+        - label: I have checked [CHANGELOG.md Known Limitations](https://github.com/sharkcode1001/103KNN/blob/main/CHANGELOG.md#known-limitations-experimental) and this is not listed
+          required: true

@@ -75,6 +75,8 @@ StyleCopReport.xml
 *_h.h
 *.ilk
 *.meta
+!103KNN.Neuromorphic.Meta/
+!103KNN.Neuromorphic.Meta/**
 *.obj
 *.iobj
 *.pch
@@ -196,6 +198,8 @@ PublishScripts/
 *.nupkg
 # NuGet Symbol Packages
 *.snupkg
+nupkgs/
+nupkgs_*/
 # The packages folder can be ignored because of Package Restore
 **/[Pp]ackages/*
 # except build/, which is used as an MSBuild target.

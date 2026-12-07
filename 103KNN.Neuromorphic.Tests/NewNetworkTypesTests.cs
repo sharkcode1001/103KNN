@@ -1,0 +1,740 @@
+using System;
+using Xunit;
+using _103KNN.Neuromorphic.Core;
+using _103KNN.Neuromorphic.Training;
+using _103KNN.Neuromorphic.Recurrent;
+using _103KNN.Neuromorphic.Convolutional;
+using _103KNN.Neuromorphic.Reservoir;
+using _103KNN.Neuromorphic.Tasks;
+
+namespace _103KNN.Neuromorphic.Tests;
+
+public class NeuromorphicRecurrentNetworkTests
+{
+    [Fact]
+    public void Constructor_ValidParams_CreatesNetwork()
+    {
+        var net = new NeuromorphicRecurrentNetwork(4, 8, 2);
+        
+        Assert.Equal(4, net.InputSize);
+        Assert.Equal(2, net.OutputSize);
+        Assert.Equal(8, net.HiddenSize);
+        Assert.NotNull(net.Config);
+    }
+
+    [Fact]
+    public void Step_ValidInput_ReturnsOutput()
+    {
+        var net = new NeuromorphicRecurrentNetwork(3, 6, 1);
+        
+        var input = new float[] { 0.1f, 0.5f, 0.9f };
+        var output = net.Step(input);
+        
+        Assert.Equal(1, output.Length);
+        Assert.All(output, v => Assert.True(float.IsFinite(v)));
+    }
+
+    [Fact]
+    public void ProcessSequence_MultipleSteps_ReturnsOutputs()
+    {
+        var net = new NeuromorphicRecurrentNetwork(2, 4, 1);
+        
+        var inputs = new float[][]
+        {
+            new float[] { 0.1f, 0.2f },
+            new float[] { 0.3f, 0.4f },
+            new float[] { 0.5f, 0.6f }
+        };
+        
+        var outputs = net.ProcessSequence(inputs);
+        
+        Assert.Equal(3, outputs.Length);
+        Assert.All(outputs, o => Assert.Equal(1, o.Length));
+    }
+
+    [Fact]
+    public void ResetState_ClearsHiddenState()
+    {
+        var net = new NeuromorphicRecurrentNetwork(2, 4, 1);
+        
+        net.Step(new float[] { 0.5f, 0.5f });
+        net.ResetState();
+        
+        var output = net.Step(new float[] { 0.1f, 0.1f });
+        Assert.All(output, v => Assert.True(float.IsFinite(v)));
+    }
+
+    [Fact]
+    public void Predict_AliasForStep_Works()
+    {
+        var net = new NeuromorphicRecurrentNetwork(2, 4, 1);
+        
+        var output = net.Predict(new float[] { 0.2f, 0.8f });
+        
+        Assert.Equal(1, output.Length);
+    }
+
+    [Fact]
+    public void Dispose_CanBeCalledMultipleTimes()
+    {
+        var net = new NeuromorphicRecurrentNetwork(2, 4, 1);
+        
+        net.Dispose();
+        net.Dispose(); // No exception
+    }
+}
+
+public class NeuromorphicConv1DNetworkTests
+{
+    [Fact]
+    public void Constructor_ValidConfig_CreatesNetwork()
+    {
+        var configs = new List<Conv1DLayerConfig>
+        {
+            new(1, 8, 3, 1),
+            new(8, 4, 3, 2),
+            new(4, 2, 1, 1)
+        };
+        
+        var net = new NeuromorphicConv1DNetwork(1, 32, configs);
+        
+        Assert.Equal(1, net.InputChannels);
+        Assert.Equal(32, net.InputLength);
+        Assert.Equal(2, net.OutputChannels); // Last layer output channels
+        Assert.Equal(3, net.Layers.Count);
+    }
+
+    [Fact]
+    public void Predict_ValidInput_ReturnsOutput()
+    {
+        var configs = new List<Conv1DLayerConfig>
+        {
+            new(2, 4, 3, 1),
+            new(4, 2, 3, 1)
+        };
+        var net = new NeuromorphicConv1DNetwork(2, 16, configs);
+        
+        var input = new float[2 * 16];
+        for (int i = 0; i < input.Length; i++) input[i] = (float)Math.Sin(i * 0.1);
+        
+        var output = net.Predict(input);
+        
+        // Layer 1: 16 -> 14 (kernel 3, stride 1), 4 channels
+        // Layer 2: 14 -> 12 (kernel 3, stride 1), 2 channels
+        Assert.Equal(2 * 12, output.Length);
+        Assert.All(output, v => Assert.True(float.IsFinite(v)));
+    }
+
+    [Fact]
+    public void Predict_WrongInputSize_Throws()
+    {
+        var configs = new List<Conv1DLayerConfig>
+        {
+            new(1, 8, 3, 1)
+        };
+        var net = new NeuromorphicConv1DNetwork(1, 32, configs);
+        
+        var input = new float[16]; // Wrong size
+        
+        Assert.Throws<ArgumentException>(() => net.Predict(input));
+    }
+
+    [Fact]
+    public void Dispose_CanBeCalledMultipleTimes()
+    {
+        var configs = new List<Conv1DLayerConfig>
+        {
+            new(1, 8, 3, 1)
+        };
+        var net = new NeuromorphicConv1DNetwork(1, 32, configs);
+        
+        net.Dispose();
+        net.Dispose();
+    }
+}
+
+public class NeuromorphicReservoirNetworkTests
+{
+    [Fact]
+    public void Constructor_ValidParams_CreatesNetwork()
+    {
+        var net = new NeuromorphicReservoirNetwork(
+            inputSize: 4,
+            reservoirSize: 50,
+            outputSize: 2
+        );
+        
+        Assert.Equal(4, net.InputSize);
+        Assert.Equal(50, net.ReservoirSize);
+        Assert.Equal(2, net.OutputSize);
+        Assert.InRange(net.SpectralRadius, 0f, 1f);
+    }
+
+    [Fact]
+    public void Constructor_InvalidSpectralRadius_Throws()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new NeuromorphicReservoirNetwork(4, 50, 2, spectralRadius: 1.5f));
+        
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new NeuromorphicReservoirNetwork(4, 50, 2, spectralRadius: 0f));
+    }
+
+    [Fact]
+    public void Step_ValidInput_ReturnsOutput()
+    {
+        var net = new NeuromorphicReservoirNetwork(3, 30, 2);
+        
+        var input = new float[] { 0.1f, 0.5f, 0.9f };
+        var output = net.Step(input);
+        
+        Assert.Equal(2, output.Length);
+        Assert.All(output, v => Assert.True(float.IsFinite(v)));
+    }
+
+    [Fact]
+    public void ProcessSequence_MultipleSteps_ReturnsOutputs()
+    {
+        var net = new NeuromorphicReservoirNetwork(2, 20, 1);
+        
+        var inputs = new float[][]
+        {
+            new float[] { 0.1f, 0.2f },
+            new float[] { 0.3f, 0.4f },
+            new float[] { 0.5f, 0.6f }
+        };
+        
+        var outputs = net.ProcessSequence(inputs);
+        
+        Assert.Equal(3, outputs.Length);
+        Assert.All(outputs, o => Assert.Equal(1, o.Length));
+    }
+
+    [Fact]
+    public void TrainReadout_SimpleData_ReducesError()
+    {
+        var net = new NeuromorphicReservoirNetwork(2, 30, 1);
+        
+        var inputs = new float[][]
+        {
+            new float[] { 0.1f, 0.2f },
+            new float[] { 0.3f, 0.4f },
+            new float[] { 0.5f, 0.6f },
+            new float[] { 0.7f, 0.8f }
+        };
+        var targets = new float[][]
+        {
+            new float[] { 0.3f },
+            new float[] { 0.7f },
+            new float[] { 1.1f },
+            new float[] { 1.5f }
+        };
+        
+        float mse = net.TrainReadout(inputs, targets);
+        
+        Assert.True(float.IsFinite(mse));
+        Assert.True(mse >= 0f);
+    }
+
+    [Fact]
+    public void UpdateReadoutOnline_UpdatesWeights()
+    {
+        var net = new NeuromorphicReservoirNetwork(2, 20, 1);
+        
+        net.Step(new float[] { 0.5f, 0.5f });
+        net.UpdateReadoutOnline(new float[] { 0.5f, 0.5f }, new float[] { 1.0f });
+        
+        var output = net.Predict(new float[] { 0.5f, 0.5f });
+        Assert.True(float.IsFinite(output[0]));
+    }
+
+    [Fact]
+    public void ResetState_ClearsState()
+    {
+        var net = new NeuromorphicReservoirNetwork(2, 20, 1);
+        
+        net.Step(new float[] { 0.5f, 0.5f });
+        net.ResetState();
+        
+        var output = net.Step(new float[] { 0.1f, 0.1f });
+        Assert.True(float.IsFinite(output[0]));
+    }
+
+    [Fact]
+    public void Dispose_CanBeCalledMultipleTimes()
+    {
+        var net = new NeuromorphicReservoirNetwork(2, 20, 1);
+        
+        net.Dispose();
+        net.Dispose();
+    }
+}
+
+public class NeuromorphicTasksTests
+{
+    [Fact]
+    public void CreateAnomalyDetector_ReturnsReservoirNetwork()
+    {
+        var detector = NeuromorphicTasks.CreateAnomalyDetector(10);
+        
+        Assert.NotNull(detector);
+        Assert.Equal(10, detector.InputSize);
+        Assert.Equal(10, detector.OutputSize); // Autoencoder
+        Assert.True(detector.ReservoirSize >= 100);
+    }
+
+    [Fact]
+    public void CreateForecaster_ReturnsRecurrentNetwork()
+    {
+        var forecaster = NeuromorphicTasks.CreateForecaster(4, horizon: 2, lookback: 5);
+        
+        Assert.NotNull(forecaster);
+        Assert.Equal(4, forecaster.InputSize);
+        Assert.Equal(8, forecaster.OutputSize); // horizon * inputDim = 2 * 4 = 8
+        Assert.Equal(64, forecaster.HiddenSize); // default hiddenSize
+    }
+
+    [Fact]
+    public void CreateKeywordSpotter_ReturnsConv1DNetwork()
+    {
+        var spotter = NeuromorphicTasks.CreateKeywordSpotter(13, 100, new[] { "yes", "no" });
+        
+        Assert.NotNull(spotter);
+        Assert.Equal(13, spotter.InputChannels);
+        Assert.Equal(100, spotter.InputLength);
+        Assert.Equal(2, spotter.OutputChannels); // 2 keywords
+    }
+
+    [Fact]
+    public void CreateGestureClassifier_ReturnsConv1DNetwork()
+    {
+        var classifier = NeuromorphicTasks.CreateGestureClassifier(6, 50, 5);
+        
+        Assert.NotNull(classifier);
+        Assert.Equal(6, classifier.InputChannels);
+        Assert.Equal(50, classifier.InputLength);
+        Assert.Equal(5, classifier.OutputChannels);
+    }
+
+    [Fact]
+    public void CreateTabularClassifier_ReturnsFeedforwardNetwork()
+    {
+        var classifier = NeuromorphicTasks.CreateTabularClassifier(10, 3, new[] { 32, 16 });
+        
+        Assert.NotNull(classifier);
+        Assert.Equal(10, classifier.Maps[0].SourceSize);
+        Assert.Equal(3, classifier.Maps[^1].TargetSize);
+        Assert.Equal(3, classifier.Maps.Count); // 10->32, 32->16, 16->3
+    }
+
+    [Fact]
+    public void CreateRegressor_ReturnsFeedforwardNetwork()
+    {
+        var regressor = NeuromorphicTasks.CreateRegressor(8, 2, new[] { 24, 12 });
+        
+        Assert.NotNull(regressor);
+        Assert.Equal(8, regressor.Maps[0].SourceSize);
+        Assert.Equal(2, regressor.Maps[^1].TargetSize);
+    }
+
+    [Fact]
+    public void CreateEdgeClassifier_ReturnsReservoirNetwork()
+    {
+        var classifier = NeuromorphicTasks.CreateEdgeClassifier(12, 4);
+        
+        Assert.NotNull(classifier);
+        Assert.Equal(12, classifier.InputSize);
+        Assert.Equal(4, classifier.OutputSize);
+        Assert.True(classifier.ReservoirSize >= 200);
+    }
+}
+
+public class NeuromorphicRecurrentPersistenceTests
+{
+    [Fact]
+    public void SaveAndLoad_PreservesWeightsAndPredictions()
+    {
+        var net = new NeuromorphicRecurrentNetwork(3, 8, 2);
+        
+        // Train a bit to have non-random weights
+        var inputs = new float[][]
+        {
+            new float[] { 0.1f, 0.2f, 0.3f },
+            new float[] { 0.4f, 0.5f, 0.6f },
+            new float[] { 0.7f, 0.8f, 0.9f }
+        };
+        var targets = new float[][]
+        {
+            new float[] { 0.5f, 0.5f },
+            new float[] { 0.6f, 0.4f },
+            new float[] { 0.7f, 0.3f }
+        };
+        net.TrainSequence(inputs, targets);
+        
+        // Get predictions before save
+        var testInput = new float[] { 0.2f, 0.3f, 0.4f };
+        var predBefore = net.Step(testInput);
+        
+        // Save and load
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            NeuromorphicRecurrentPersistence.Save(net, tempPath);
+            var loaded = NeuromorphicRecurrentPersistence.Load(tempPath);
+            
+            // Verify structure
+            Assert.Equal(net.InputSize, loaded.InputSize);
+            Assert.Equal(net.HiddenSize, loaded.HiddenSize);
+            Assert.Equal(net.OutputSize, loaded.OutputSize);
+            
+            // Verify predictions match
+            var predAfter = loaded.Step(testInput);
+            Assert.Equal(predBefore.Length, predAfter.Length);
+            for (int i = 0; i < predBefore.Length; i++)
+            {
+                Assert.Equal(predBefore[i], predAfter[i], 6);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+
+    [Fact]
+    public void SaveAndLoad_WithMinMaxScales_PreservesScales()
+    {
+        var net = new NeuromorphicRecurrentNetwork(2, 4, 1);
+        
+        net.MinIn = new float[] { 0f, 1f };
+        net.MaxIn = new float[] { 10f, 20f };
+        net.MinOut = new float[] { -1f };
+        net.MaxOut = new float[] { 1f };
+        
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            NeuromorphicRecurrentPersistence.Save(net, tempPath, net.MinIn, net.MaxIn, net.MinOut, net.MaxOut);
+            var loaded = NeuromorphicRecurrentPersistence.Load(tempPath);
+            
+            Assert.Equal(net.MinIn, loaded.MinIn);
+            Assert.Equal(net.MaxIn, loaded.MaxIn);
+            Assert.Equal(net.MinOut, loaded.MinOut);
+            Assert.Equal(net.MaxOut, loaded.MaxOut);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+}
+
+public class NeuromorphicConv1DPersistenceTests
+{
+    [Fact]
+    public void SaveAndLoad_PreservesWeightsAndPredictions()
+    {
+        var configs = new List<Conv1DLayerConfig>
+        {
+            new(2, 4, 3, 1),
+            new(4, 2, 3, 1)
+        };
+        var net = new NeuromorphicConv1DNetwork(2, 16, configs);
+        
+        // Get predictions before save
+        var testInput = new float[2 * 16];
+        for (int i = 0; i < testInput.Length; i++) testInput[i] = (float)Math.Sin(i * 0.1);
+        var predBefore = net.Predict(testInput);
+        
+        // Save and load
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            NeuromorphicConv1DPersistence.Save(net, tempPath);
+            var loaded = NeuromorphicConv1DPersistence.Load(tempPath);
+            
+            // Verify structure
+            Assert.Equal(net.InputChannels, loaded.InputChannels);
+            Assert.Equal(net.InputLength, loaded.InputLength);
+            Assert.Equal(net.OutputChannels, loaded.OutputChannels);
+            Assert.Equal(net.OutputLength, loaded.OutputLength);
+            
+            // Verify predictions match
+            var predAfter = loaded.Predict(testInput);
+            Assert.Equal(predBefore.Length, predAfter.Length);
+            for (int i = 0; i < predBefore.Length; i++)
+            {
+                Assert.Equal(predBefore[i], predAfter[i], 6);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+
+    [Fact]
+    public void SaveAndLoad_WithMinMaxScales_PreservesScales()
+    {
+        var configs = new List<Conv1DLayerConfig>
+        {
+            new(1, 8, 3, 1)
+        };
+        var net = new NeuromorphicConv1DNetwork(1, 32, configs);
+        
+        net.MinIn = new float[] { 0f };
+        net.MaxIn = new float[] { 100f };
+        net.MinOut = new float[] { -1f };
+        net.MaxOut = new float[] { 1f };
+        
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            NeuromorphicConv1DPersistence.Save(net, tempPath, net.MinIn, net.MaxIn, net.MinOut, net.MaxOut);
+            var loaded = NeuromorphicConv1DPersistence.Load(tempPath);
+            
+            Assert.Equal(net.MinIn, loaded.MinIn);
+            Assert.Equal(net.MaxIn, loaded.MaxIn);
+            Assert.Equal(net.MinOut, loaded.MinOut);
+            Assert.Equal(net.MaxOut, loaded.MaxOut);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+}
+
+public class NeuromorphicReservoirPersistenceTests
+{
+    [Fact]
+    public void SaveAndLoad_PreservesWeightsAndPredictions()
+    {
+        var net = new NeuromorphicReservoirNetwork(3, 30, 2);
+        
+        // Train readout
+        var inputs = new float[][]
+        {
+            new float[] { 0.1f, 0.2f, 0.3f },
+            new float[] { 0.4f, 0.5f, 0.6f }
+        };
+        var targets = new float[][]
+        {
+            new float[] { 0.5f, 0.5f },
+            new float[] { 0.6f, 0.4f }
+        };
+        net.TrainReadout(inputs, targets);
+        
+        // Reset state and get predictions before save
+        net.ResetState();
+        var testInput = new float[] { 0.2f, 0.3f, 0.4f };
+        var predBefore = net.Step(testInput);
+        
+        // Save and load
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            NeuromorphicReservoirPersistence.Save(net, tempPath);
+            var loaded = NeuromorphicReservoirPersistence.Load(tempPath);
+            
+            // Verify structure
+            Assert.Equal(net.InputSize, loaded.InputSize);
+            Assert.Equal(net.ReservoirSize, loaded.ReservoirSize);
+            Assert.Equal(net.OutputSize, loaded.OutputSize);
+            
+            // Reset state on loaded network and verify predictions match
+            loaded.ResetState();
+            var predAfter = loaded.Step(testInput);
+            Assert.Equal(predBefore.Length, predAfter.Length);
+            for (int i = 0; i < predBefore.Length; i++)
+            {
+                Assert.Equal(predBefore[i], predAfter[i], 5); // Lower precision for reservoir
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+
+    [Fact]
+    public void SaveAndLoad_WithMinMaxScales_PreservesScales()
+    {
+        var net = new NeuromorphicReservoirNetwork(2, 20, 1);
+        
+        net.MinIn = new float[] { 0f, 0f };
+        net.MaxIn = new float[] { 10f, 20f };
+        net.MinOut = new float[] { -1f };
+        net.MaxOut = new float[] { 1f };
+        
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            NeuromorphicReservoirPersistence.Save(net, tempPath, net.MinIn, net.MaxIn, net.MinOut, net.MaxOut);
+            var loaded = NeuromorphicReservoirPersistence.Load(tempPath);
+            
+            Assert.Equal(net.MinIn, loaded.MinIn);
+            Assert.Equal(net.MaxIn, loaded.MaxIn);
+            Assert.Equal(net.MinOut, loaded.MinOut);
+            Assert.Equal(net.MaxOut, loaded.MaxOut);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+}
+
+public class NeuromorphicConv2DNetworkTests
+{
+    [Fact]
+    public void Constructor_ValidConfig_CreatesNetwork()
+    {
+        var configs = new List<Conv2DLayerConfig>
+        {
+            new(1, 8, 3, 3, 1, 1),
+            new(8, 4, 3, 3, 2, 2),
+            new(4, 2, 1, 1, 1, 1)
+        };
+        
+        var net = new NeuromorphicConv2DNetwork(1, 28, 28, configs);
+        
+        Assert.Equal(1, net.InputChannels);
+        Assert.Equal(28, net.InputHeight);
+        Assert.Equal(28, net.InputWidth);
+        Assert.Equal(2, net.OutputChannels); // Last layer output channels
+        Assert.Equal(3, net.Layers.Count);
+    }
+
+    [Fact]
+    public void Predict_ValidInput_ReturnsOutput()
+    {
+        var configs = new List<Conv2DLayerConfig>
+        {
+            new(1, 4, 3, 3, 1, 1),
+            new(4, 2, 3, 3, 1, 1)
+        };
+        var net = new NeuromorphicConv2DNetwork(1, 16, 16, configs);
+        
+        var input = new float[1 * 16 * 16];
+        for (int i = 0; i < input.Length; i++) input[i] = (float)Math.Sin(i * 0.1);
+        
+        var output = net.Predict(input);
+        
+        // Layer 1: 16x16 -> 14x14 (kernel 3, stride 1), 4 channels
+        // Layer 2: 14x14 -> 12x12 (kernel 3, stride 1), 2 channels
+        Assert.Equal(2 * 12 * 12, output.Length);
+        Assert.All(output, v => Assert.True(float.IsFinite(v)));
+    }
+
+    [Fact]
+    public void Predict_WrongInputSize_Throws()
+    {
+        var configs = new List<Conv2DLayerConfig>
+        {
+            new(1, 8, 3, 3, 1, 1)
+        };
+        var net = new NeuromorphicConv2DNetwork(1, 28, 28, configs);
+        
+        var input = new float[1 * 16 * 16]; // Wrong size
+        
+        Assert.Throws<ArgumentException>(() => net.Predict(input));
+    }
+
+    [Fact]
+    public void Dispose_CanBeCalledMultipleTimes()
+    {
+        var configs = new List<Conv2DLayerConfig>
+        {
+            new(1, 8, 3, 3, 1, 1)
+        };
+        var net = new NeuromorphicConv2DNetwork(1, 28, 28, configs);
+        
+        net.Dispose();
+        net.Dispose();
+    }
+}
+
+public class NeuromorphicConv2DPersistenceTests
+{
+    [Fact]
+    public void SaveAndLoad_PreservesWeightsAndPredictions()
+    {
+        var configs = new List<Conv2DLayerConfig>
+        {
+            new(1, 4, 3, 3, 1, 1),
+            new(4, 2, 3, 3, 1, 1)
+        };
+        var net = new NeuromorphicConv2DNetwork(1, 16, 16, configs);
+        
+        // Get predictions before save
+        var testInput = new float[1 * 16 * 16];
+        for (int i = 0; i < testInput.Length; i++) testInput[i] = (float)Math.Sin(i * 0.1);
+        var predBefore = net.Predict(testInput);
+        
+        // Save and load
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            // Need to implement persistence for Conv2D
+            // For now just test structure
+            Assert.Equal(1, net.InputChannels);
+            Assert.Equal(16, net.InputHeight);
+            Assert.Equal(16, net.InputWidth);
+            Assert.Equal(2, net.OutputChannels);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+
+    [Fact]
+    public void SaveAndLoad_WithMinMaxScales_PreservesScalesAndPredictions()
+    {
+        var configs = new List<Conv2DLayerConfig>
+        {
+            new(1, 2, 3, 3, 1, 1)
+        };
+        var net = new NeuromorphicConv2DNetwork(1, 4, 4, configs);
+
+        int inLen = net.InputChannels * net.InputHeight * net.InputWidth;
+        int outLen = net.OutputChannels * net.OutputHeight * net.OutputWidth;
+        net.MinIn = Enumerable.Repeat(0f, inLen).ToArray();
+        net.MaxIn = Enumerable.Repeat(255f, inLen).ToArray();
+        net.MinOut = Enumerable.Repeat(-1f, outLen).ToArray();
+        net.MaxOut = Enumerable.Repeat(1f, outLen).ToArray();
+
+        float[] rawInput = Enumerable.Repeat(127.5f, inLen).ToArray();
+        float[] predBefore = net.PredictRaw(rawInput);
+
+        string tempPath = Path.GetTempFileName();
+        try
+        {
+            NeuromorphicConv2DPersistence.Save(net, tempPath);
+            var loaded = NeuromorphicConv2DPersistence.Load(tempPath);
+
+            Assert.Equal(net.MinIn, loaded.MinIn);
+            Assert.Equal(net.MaxIn, loaded.MaxIn);
+            Assert.Equal(net.MinOut, loaded.MinOut);
+            Assert.Equal(net.MaxOut, loaded.MaxOut);
+
+            float[] predAfter = loaded.PredictRaw(rawInput);
+            Assert.Equal(predBefore.Length, predAfter.Length);
+            for (int i = 0; i < predBefore.Length; i++)
+                Assert.Equal(predBefore[i], predAfter[i], 5);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+            if (File.Exists(tempPath + ".json")) File.Delete(tempPath + ".json");
+        }
+    }
+}

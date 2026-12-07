@@ -1,0 +1,60 @@
+name: Feature Request / Architecture Proposal
+description: Suggest a new architecture, training method, or API improvement
+title: "[Feature] "
+labels: ["enhancement", "experimental"]
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **This is pre-release software.** API changes are expected in minor versions.
+        Proposals aligned with neuromorphic/Spiking NN research are especially welcome.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core (Feedforward SNN)
+        - Recurrent (BPTT)
+        - Convolutional (Conv1D/Conv2D)
+        - Reservoir (LSM/ESN)
+        - Tasks (Factories)
+        - API / Usability
+        - Performance / SIMD
+        - Persistence / Serialization
+        - Documentation / Examples
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal Description
+      description: What new capability, architecture, or API change are you proposing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation / Research Basis
+      description: Why is this needed? Reference papers, benchmarks, or use cases if applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: api
+    attributes:
+      label: Proposed API (optional)
+      description: Sketch of how the new API would look
+      placeholder: |
+        public float TrainStepWithCustomLoss(...)
+
+  - type: checkboxes
+    id: breaking
+    attributes:
+      label: Breaking Change Assessment
+      options:
+        - label: This would be a breaking change (requires major version)
+        - label: This can be added without breaking existing code

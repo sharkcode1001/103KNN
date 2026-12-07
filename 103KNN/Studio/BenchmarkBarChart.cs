@@ -23,6 +23,8 @@ public sealed class BenchmarkResultItem
     public long LifFiredCount { get; set; }
     public long PropagatedEventCount { get; set; }
     public long SynapticOpsCount { get; set; }
+    public long PeakWorkingSetMB { get; set; }
+    public long PeakManagedMB { get; set; }
     public string Status { get; set; } = "";
 
     public string FinalMseDisplay => $"{FinalMse:F6}";
@@ -31,6 +33,7 @@ public sealed class BenchmarkResultItem
     public string MsPerEpochDisplay => $"{MsPerEpoch:F2} ms";
     public string InferenceDisplay => $"{InferenceUsPerSample:F1} µs";
     public string PureInferenceDisplay => $"{PureInferenceUsPerSample:F1} µs";
+    public string MemoryDisplay => $"{PeakWorkingSetMB} MB / {PeakManagedMB} MB";
     public string OpsDisplay => IsNeuromorphic
         ? $"LIF:{LifFiredCount:N0} | Ev:{PropagatedEventCount:N0} | Syn:{SynapticOpsCount:N0}"
         : $"{OpsOrSpikes:N0}";

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.14.0" />
+    <ProjectReference Include="..\..\103KNN.Neuromorphic.Core\103KNN.Neuromorphic.Core.csproj" />
+    <ProjectReference Include="..\..\103KNN.Neuromorphic.Recurrent\103KNN.Neuromorphic.Recurrent.csproj" />
+    <ProjectReference Include="..\..\103KNN.Neuromorphic.Convolutional\103KNN.Neuromorphic.Convolutional.csproj" />
+    <ProjectReference Include="..\..\103KNN.Neuromorphic.Reservoir\103KNN.Neuromorphic.Reservoir.csproj" />
+    <ProjectReference Include="..\..\103KNN.Neuromorphic.Tasks\103KNN.Neuromorphic.Tasks.csproj" />
+  </ItemGroup>
+
+</Project>

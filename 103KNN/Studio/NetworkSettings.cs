@@ -15,7 +15,9 @@ public enum NetworkArchitectureType
     FastForest = 5,
     StandardMlp = 6,
     ResNetTabular = 7,
-    Lstm = 8
+    Lstm = 8,
+    NeuromorphicRecurrent = 9,
+    NeuromorphicReservoir = 10
 }
 
 public enum OptimizerType

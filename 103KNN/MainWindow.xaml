@@ -471,15 +471,43 @@
 
             <!-- VISTA 3: COMPARADOR DE ARQUITECTURAS -->
             <Grid x:Name="ViewBenchmark" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- SELECTOR DE SESIÓN POR TIPO DE MODELO -->
+                <Border Grid.Row="0" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="LblBenchSessionTitle" Text="COMPARATOR SESSION:" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <RadioButton x:Name="RadSessionFeedforward" GroupName="BenchSession" IsChecked="True" Style="{StaticResource NavTabStyle}" Content="⚡ Feedforward Neural" Padding="12,6" Margin="0,0,6,0" Checked="BenchSession_Changed"/>
+                            <RadioButton x:Name="RadSessionTemporal" GroupName="BenchSession" Style="{StaticResource NavTabStyle}" Content="⏱ Temporal / Sequential" Padding="12,6" Margin="0,0,6,0" Checked="BenchSession_Changed"/>
+                            <RadioButton x:Name="RadSessionTrees" GroupName="BenchSession" Style="{StaticResource NavTabStyle}" Content="🌲 Tabular vs Trees" Padding="12,6" Checked="BenchSession_Changed"/>
+                        </StackPanel>
+                        <TextBlock x:Name="LblSessionProtocolBadge" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   Text="Protocol: Random 80/20 Split • Unified Mini-Batch • Shared Seeds"
+                                   FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimary}" Margin="12,0,0,0"/>
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="340"/>
                 </Grid.ColumnDefinitions>
 
-                <Grid Grid.Column="0" Margin="0,0,16,0">
+                <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,12,0" Padding="0,0,4,0">
+                <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="260"/>
-                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="240"/>
+                        <RowDefinition Height="250"/>
+                        <RowDefinition Height="250"/>
+                        <RowDefinition Height="Auto" MinHeight="280"/>
                     </Grid.RowDefinitions>
 
                     <Border Grid.Row="0" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Margin="0,0,0,12" Padding="12">
@@ -489,13 +517,50 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <TextBlock x:Name="LblBenchChartTitle" Text="TIME &amp; CONVERGENCE COMPARISON" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="2,0,0,8"/>
-                            <Border Grid.Row="1" Background="{DynamicResource BgInput}" CornerRadius="6" ClipToBounds="True">
+                            <Border Grid.Row="1" Background="{DynamicResource BgInput}" CornerRadius="6">
                                 <studio:BenchmarkBarChart x:Name="BenchChart"/>
                             </Border>
                         </Grid>
                     </Border>
 
-                    <Border Grid.Row="1" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12">
+                    <Border Grid.Row="1" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Margin="0,0,0,12" Padding="12">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid Margin="2,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="LblBenchCurveTitle" Text="LEARNING CURVES (MSE vs Epoch)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="10,0,0,0">
+                                    <Button x:Name="BtnExportCsv" Content="📊 CSV" Padding="8,4" FontSize="10.5" Margin="0,0,4,0" Click="BtnExportCsv_Click" ToolTip="Export to CSV"/>
+                                    <Button x:Name="BtnExportJson" Content="📄 JSON" Padding="8,4" FontSize="10.5" Margin="0,0,4,0" Click="BtnExportJson_Click" ToolTip="Export to JSON"/>
+                                    <Button x:Name="BtnExportLatex" Content="📝 LaTeX" Padding="8,4" FontSize="10.5" Margin="0,0,4,0" Click="BtnExportLatex_Click" ToolTip="Export to LaTeX"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border Grid.Row="1" Background="{DynamicResource BgInput}" CornerRadius="6">
+                                <studio:LearningCurveChart x:Name="LearningCurveChart"/>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="2" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Margin="0,0,0,12" Padding="12">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock x:Name="LblParetoTitle" Text="PARETO FRONTIER (Test MSE vs Inference Latency)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="2,0,0,8"/>
+                            <Border Grid.Row="1" Background="{DynamicResource BgInput}" CornerRadius="6">
+                                <studio:ParetoChart x:Name="ParetoChart"/>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="3" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -514,7 +579,8 @@
                                       BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1"
                                       RowBackground="{DynamicResource BgCard}" AlternatingRowBackground="{DynamicResource BgElevated}"
                                       GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderSubtle}"
-                                      HeadersVisibility="Column" FontSize="12.5" RowHeight="34">
+                                      HeadersVisibility="Column" FontSize="12.5" RowHeight="34"
+                                      MinHeight="220" HorizontalScrollBarVisibility="Auto">
                                 <DataGrid.ColumnHeaderStyle>
                                     <Style TargetType="DataGridColumnHeader">
                                         <Setter Property="Background" Value="{DynamicResource BgControl}"/>
@@ -534,13 +600,15 @@
                                     <DataGridTextColumn x:Name="ColBenchMsEpoch" Header="ms / Epoch" Binding="{Binding MsPerEpochDisplay}" Width="*"/>
                                     <DataGridTextColumn x:Name="ColBenchInference" Header="Infer (Norm)" Binding="{Binding InferenceDisplay}" Width="*"/>
                                     <DataGridTextColumn x:Name="ColBenchPureInference" Header="Pure Infer" Binding="{Binding PureInferenceDisplay}" Width="*"/>
+                                    <DataGridTextColumn x:Name="ColBenchMemory" Header="Memory (WS/Managed)" Binding="{Binding MemoryDisplay}" Width="*"/>
                                     <DataGridTextColumn x:Name="ColBenchOps" Header="Ops / SNN Metrics" Binding="{Binding OpsDisplay}" Width="1.4*"/>
                                     <DataGridTextColumn x:Name="ColBenchResult" Header="Result" Binding="{Binding Status}" Width="1.3*"/>
-                                </DataGrid.Columns>
-                            </DataGrid>
-                        </Grid>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
                     </Border>
                 </Grid>
+                </ScrollViewer>
 
                 <Border Grid.Column="1" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="16">
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -550,15 +618,17 @@
                             <Border Background="{DynamicResource BgElevated}" CornerRadius="8" Padding="12" Margin="0,0,0,12" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1">
                                 <StackPanel>
                                     <TextBlock x:Name="LblBenchArchsTitle" Text="ARCHITECTURES TO EVALUATE" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,8"/>
-                                    <CheckBox x:Name="ChkBenchNowral" Content="Nowral (Static)" IsChecked="True" Margin="0,0,0,6"/>
-                                    <CheckBox x:Name="ChkBenchLibQuid" Content="LibQuid (Liquid)" IsChecked="True" Margin="0,0,0,6"/>
-                                    <CheckBox x:Name="ChkBenchNewNow" Content="NewNow (Dynamic)" IsChecked="True" Margin="0,0,0,6"/>
-                                    <CheckBox x:Name="ChkBenchNeuro" Content="103KNN Neuromorphic" IsChecked="True" Margin="0,0,0,6"/>
-                                    <CheckBox x:Name="ChkBenchFastTree" Content="FastTree (GBDT Tabular)" IsChecked="True" Margin="0,0,0,6"/>
-                                    <CheckBox x:Name="ChkBenchFastForest" Content="FastForest (Random Forest)" IsChecked="True" Margin="0,0,0,6"/>
+                                    <CheckBox x:Name="ChkBenchNeuro" Content="103KNN Neuromorphic (Feedforward)" IsChecked="True" Margin="0,0,0,6" FontWeight="Bold"/>
+                                    <CheckBox x:Name="ChkBenchNeuroRecurrent" Content="103KNN Neuromorphic (Recurrent)" IsChecked="True" Margin="0,0,0,6" FontWeight="Bold" Visibility="Collapsed"/>
+                                    <CheckBox x:Name="ChkBenchNeuroReservoir" Content="103KNN Neuromorphic (Reservoir LSM)" IsChecked="True" Margin="0,0,0,6" FontWeight="Bold" Visibility="Collapsed"/>
                                     <CheckBox x:Name="ChkBenchStdMlp" Content="Standard MLP (PyTorch)" IsChecked="True" Margin="0,0,0,6"/>
-                                    <CheckBox x:Name="ChkBenchResNet" Content="ResNet-Tabular (Skip)" IsChecked="True" Margin="0,0,0,6"/>
-                                    <CheckBox x:Name="ChkBenchLstm" Content="LSTM (Recurrent)" IsChecked="False"/>
+                                    <CheckBox x:Name="ChkBenchResNet" Content="ResNet-Tabular (Skip)" IsChecked="False" Margin="0,0,0,6"/>
+                                    <CheckBox x:Name="ChkBenchNowral" Content="Nowral (Static)" IsChecked="False" Margin="0,0,0,6"/>
+                                    <CheckBox x:Name="ChkBenchNewNow" Content="NewNow (Dynamic)" IsChecked="False" Margin="0,0,0,6"/>
+                                    <CheckBox x:Name="ChkBenchLstm" Content="LSTM (Recurrent)" IsChecked="True" Margin="0,0,0,6" Visibility="Collapsed"/>
+                                    <CheckBox x:Name="ChkBenchLibQuid" Content="LibQuid (Liquid)" IsChecked="True" Margin="0,0,0,6" Visibility="Collapsed"/>
+                                    <CheckBox x:Name="ChkBenchFastTree" Content="FastTree (GBDT Tabular)" IsChecked="True" Margin="0,0,0,6" Visibility="Collapsed"/>
+                                    <CheckBox x:Name="ChkBenchFastForest" Content="FastForest (Random Forest)" IsChecked="True" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
 
@@ -567,6 +637,16 @@
                                     <TextBlock x:Name="LblBenchDatasetTitle" Text="COMMON DATASET &amp; TOPOLOGY" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,8"/>
                                     <TextBlock x:Name="LblBenchTopology" Text="Topology: 8-32-16-1 (784 connections)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimary}" Margin="0,0,0,4" TextWrapping="Wrap"/>
                                     <TextBlock x:Name="LblBenchDataset" Text="Active dataset: 0 samples" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,8"/>
+
+                                    <TextBlock x:Name="LblBenchStandardDataset" Text="STANDARD DATASETS" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbBenchStandardDataset" Margin="0,0,0,8" SelectionChanged="CmbBenchStandardDataset_SelectionChanged">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding}" FontSize="11"/>
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
+
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -592,19 +672,70 @@
                                 </StackPanel>
                             </Border>
 
+                            <Expander x:Name="ExpBenchmarkConfig" Header="⚙ BENCHMARK CONFIGURATION (Advanced)" Margin="0,0,0,14" IsExpanded="False"
+                                      Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1"
+                                      Foreground="{DynamicResource TextPrimary}">
+                                <StackPanel Margin="4,8,4,4">
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock x:Name="LblBenchNumRuns" Text="Runs per Architecture" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
+                                            <TextBox x:Name="TxtBenchNumRuns" Text="5" ToolTip="Number of independent runs with different seeds"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock x:Name="LblBenchWarmupRuns" Text="Warmup Runs (Discarded)" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
+                                            <TextBox x:Name="TxtBenchWarmupRuns" Text="3" ToolTip="JIT/Torch warmup runs before timing"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock x:Name="LblBenchSeeds" Text="Seeds (comma-separated)" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtBenchSeeds" Text="42,123,456,789,101112" ToolTip="Random seeds for each run"/>
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <CheckBox x:Name="ChkBenchMatchParams" Content="Match Params/FLOPs" Grid.Column="0" ToolTip="Adjust hidden sizes to match parameter count across architectures"/>
+                                        <ComboBox x:Name="CmbBenchMatchMode" Grid.Column="1" Margin="8,0,0,0" SelectedIndex="0" IsEnabled="{Binding IsChecked, ElementName=ChkBenchMatchParams}">
+                                            <ComboBoxItem Content="None"/>
+                                            <ComboBoxItem Content="Match Parameters"/>
+                                            <ComboBoxItem Content="Match FLOPs"/>
+                                        </ComboBox>
+                                    </Grid>
+                                </StackPanel>
+                            </Expander>
+
+                            <Expander x:Name="ExpNeuroAblation" Header="🧠 NEUROMORPHIC ABLATION (103KNN only)" Margin="0,0,0,14" IsExpanded="False" Visibility="Collapsed"
+                                      Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1"
+                                      Foreground="{DynamicResource TextPrimary}">
+                                <StackPanel Margin="4,8,4,4">
+                                    <TextBlock x:Name="LblAblationInfo" Text="Toggle components to measure individual contribution" FontSize="10" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                                    <CheckBox x:Name="ChkAblationStdp" Content="STDP (Spike-Timing Dependent Plasticity)" IsChecked="True" Margin="0,0,0,4" ToolTip="Hebbian-like local learning rule"/>
+                                    <CheckBox x:Name="ChkAblationLateralInhibition" Content="Lateral Inhibition" IsChecked="True" Margin="0,0,0,4" ToolTip="Winner-take-all competition between neurons"/>
+                                    <CheckBox x:Name="ChkAblationStrictSpiking" Content="Strict Spiking Mode (LIF-only)" IsChecked="False" Margin="0,0,0,4" ToolTip="Only neurons crossing LIF threshold propagate spikes (vs Hybrid mode)"/>
+                                    <CheckBox x:Name="ChkAblationThresholdAdapt" Content="Threshold Adaptation" IsChecked="True" Margin="0,0,0,4" ToolTip="Homeostatic firing rate regulation"/>
+                                </StackPanel>
+                            </Expander>
+
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Button x:Name="BtnRunBenchmark" Content="▶ Run Benchmark" Grid.Column="0" Margin="0,0,6,0"
+                                <Button x:Name="BtnRunBenchmark" Content="▶ Run Benchmark" Grid.Column="0" Margin="0,0,6,0" Padding="10,8"
                                         Background="#0284C7" Foreground="#FFFFFF" BorderBrush="#38BDF8" Click="BtnRunBenchmark_Click"/>
-                                <Button x:Name="BtnStopBenchmark" Content="⏹" Grid.Column="1" Padding="14,8"
+                                <Button x:Name="BtnScalabilitySweep" Content="📈 Sweep" Grid.Column="1" Margin="0,0,6,0" Padding="10,8"
+                                        Background="#6D28D9" Foreground="#FFFFFF" BorderBrush="#A855F7" Click="BtnScalabilitySweep_Click" ToolTip="Run Scalability Sweep with increasing dataset sizes (100→5k)"/>
+                                <Button x:Name="BtnStopBenchmark" Content="⏹" Grid.Column="2" Padding="14,8"
                                         Background="#B91C1C" Foreground="#FFFFFF" BorderBrush="#EF4444" IsEnabled="False" Click="BtnStopBenchmark_Click"/>
                             </Grid>
                         </StackPanel>
                     </ScrollViewer>
                 </Border>
+                </Grid>
             </Grid>
         </Grid>
     </Grid>

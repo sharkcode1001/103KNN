@@ -1,8 +1,27 @@
 # 103KNN Neural Studio
 
+![NuGet Version](https://img.shields.io/nuget/vpre/103KNN.Neuromorphic?label=NuGet%20Pre-release)
+![NuGet Downloads](https://img.shields.io/nuget/dt/103KNN.Neuromorphic)
+![License](https://img.shields.io/badge/license-GPLv3%20%2F%20Commercial-blue)
+![.NET](https://img.shields.io/badge/.NET-8.0%20%7C%209.0%20%7C%2010.0-purple)
+
 **A native .NET 10 Neuromorphic Computing & Multi-Architecture Neural Network Studio.**
 
 `103KNN` combines a **100% pure C# event-driven Spiking Neural Network (SNN) engine** (`103KNN.Neuromorphic`) with an interactive WPF studio for designing sparse topologies, training models on CSV/Parquet datasets, and benchmarking neuromorphic architectures side-by-side against `TorchSharp`-based static, dynamic, and liquid neural networks.
+
+---
+
+> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.2`)**
+>
+> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.2`).**
+> They implement novel neuromorphic architectures under active development.
+>
+> - **API Stability**: Breaking changes may occur in minor versions (`1.0.x` → `1.1.x`)
+> - **Numerical Validation**: Core algorithms benchmarked; edge cases may exist
+> - **Production Use**: Recommended for research, prototyping, and non-critical systems
+> - **Known Limitations**: See [CHANGELOG.md](CHANGELOG.md#known-limitations-experimental) and [GitHub Issues](https://github.com/sharkcode1001/103KNN/issues)
+>
+> Install pre-release: `dotnet add package 103KNN.Neuromorphic --prerelease`
 
 ---
 
@@ -46,9 +65,18 @@ Tested on a non-linear 8-input, 4-output sinusoidal regression dataset (`240` sa
 
 ## Solution Structure
 
-- `103KNN.Neuromorphic/` — Core pure-C# neuromorphic engine (`NeuromorphicTrainableNetwork`, `NeuromorphicModelPersistence`, `CognitiveLifNeuron`, `TimeToFirstSpikeEncoder`, `StdpSynapticTrainer`, plus cognitive `Reasoning/`, `Associative/`, and `Text/` modules).
-- `103KNN/` — WPF Studio application (`MainWindow`, `InteractiveNetCanvas`, `TrainingLossChart`, `BenchmarkBarChart`, `ModelTrainerEngine`, `TabularTreeEnsemble`, `NeuralApiServer`).
-- `datasets/` — Sample & public UCI/Kaggle CSV datasets ready for training and 80/20 Train/Test benchmarking (plus `dataset_entrenamiento_ia.txt` for text/knowledge tests).
+- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.2`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
+  - `103KNN.Neuromorphic.Core/` — Core pure-C# neuromorphic engine (`NeuromorphicFeedforwardNetwork`, `NeuromorphicTrainableNetwork`, `NeuromorphicModelPersistence`, `CognitiveLifNeuron`, `TimeToFirstSpikeEncoder`, `StdpSynapticTrainer`, plus cognitive `Reasoning/`, `Associative/`, and `Text/` modules).
+  - `103KNN.Neuromorphic.Recurrent/` — Recurrent SNN (`NeuromorphicRecurrentNetwork`, `NeuromorphicRecurrentBPTT`) with truncated BPTT and surrogate gradients.
+  - `103KNN.Neuromorphic.Convolutional/` — Sparse 1D & 2D Convolutional SNN (`NeuromorphicConv1DNetwork`, `NeuromorphicConv2DNetwork`).
+  - `103KNN.Neuromorphic.Reservoir/` — Liquid State Machine / Echo State Network (`NeuromorphicReservoirNetwork`) with Ridge Regression and online RLS readout learning.
+  - `103KNN.Neuromorphic.Tasks/` — Task-specific network factories (`NeuromorphicTasks`: Anomaly Detection, Forecasting, Keyword Spotting, Gesture Classification, Tabular Classification, Regression, Edge Classifier).
+  - `103KNN.Neuromorphic.Meta/` — Meta-package (`103KNN.Neuromorphic`) referencing all 5 modular packages.
+  - `103KNN.Neuromorphic/` — Legacy monolithic project (`103KNN.Neuromorphic.Legacy`, non-packable, kept for reference).
+- `103KNN/` — WPF Studio application (`.NET 10`, `MainWindow`, `InteractiveNetCanvas`, `TrainingLossChart`, `BenchmarkBarChart`, `ModelTrainerEngine`, `TabularTreeEnsemble`, `NeuralApiServer`).
+- `103KNN.Neuromorphic.Tests/` — xUnit test suite covering Core, Recurrent, Convolutional, Reservoir, and Tasks.
+- `benchmarks/` — BenchmarkDotNet suite (`BenchmarkRunner/`, `run_benchmarks.cs`).
+- `datasets/` — Sample & public UCI/Kaggle CSV datasets (including `datasets/standard/` for classification, regression, and temporal benchmarks).
 - `docs/` — User Guides ([English](docs/USER_GUIDE_EN.md) | [Español](docs/USER_GUIDE_ES.md)) and scientific evaluation papers ([English](docs/PAPER_EN.md) | [Español](docs/PAPER_ES.md)).
 - `NowLib/` — Shared topology (`ConnectionMap`) and activation interfaces (`IActivation`).
 - `Nowral/` — Static masked feedforward network (`TorchSharp`).
@@ -96,10 +124,10 @@ dotnet run --project 103KNN/103KNN.csproj
 
 ## Quick Start: Using `103KNN.Neuromorphic` from C# Code
 
-`103KNN.Neuromorphic` has zero external dependencies and can be embedded directly into any .NET 10 service, API, or edge application:
+`103KNN.Neuromorphic` has zero external dependencies and can be embedded directly into any `.NET 8.0 / 9.0 / 10.0` service, API, or edge application:
 
 ```bash
-dotnet add package 103KNN.Neuromorphic
+dotnet add package 103KNN.Neuromorphic --prerelease
 ```
 
 ```csharp

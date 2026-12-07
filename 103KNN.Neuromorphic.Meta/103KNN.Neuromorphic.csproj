@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <RootNamespace>_103KNN.Neuromorphic</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>103KNN.Neuromorphic</PackageId>
+    <Version>1.0.1-alpha.2</Version>
+    <Authors>Erisnel Lora Sugve</Authors>
+    <Company>sharkcode1001</Company>
+    <Copyright>Copyright (c) 2024-2026 Erisnel Lora Sugve</Copyright>
+    <Description>Complete 103KNN Neuromorphic suite (meta-package): Feedforward SNN, Recurrent SNN, Convolutional SNN, Reservoir Computing (LSM/ESN), and Task-specific factories (Anomaly Detection, Forecasting, Keyword Spotting, Gesture Classification). Pure C#, zero dependencies, SIMD-accelerated, edge-ready. Install this package to get everything, or install individual sub-packages for minimal footprint.
+
+⚠️ EARLY ACCESS / RESEARCH PREVIEW: This meta-package references novel neuromorphic architectures under active development. APIs may change between minor versions. Not recommended for production-critical systems without thorough validation. See GitHub for known limitations and roadmap.</Description>
+    <PackageTags>snn;spiking-neural-network;neuromorphic;recurrent;convolutional;reservoir;anomaly-detection;forecasting;edge-ai;dotnet;machine-learning;alpha;experimental;research</PackageTags>
+    <PackageProjectUrl>https://github.com/sharkcode1001/103KNN</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/sharkcode1001/103KNN</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <IsPackable>true</IsPackable>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <DebugType>portable</DebugType>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Meta-package: no code, only dependencies (ProjectReferences for local dev, PackageReferences for published NuGet) -->
+    <ProjectReference Include="..\103KNN.Neuromorphic.Core\103KNN.Neuromorphic.Core.csproj" />
+    <ProjectReference Include="..\103KNN.Neuromorphic.Recurrent\103KNN.Neuromorphic.Recurrent.csproj" />
+    <ProjectReference Include="..\103KNN.Neuromorphic.Convolutional\103KNN.Neuromorphic.Convolutional.csproj" />
+    <ProjectReference Include="..\103KNN.Neuromorphic.Reservoir\103KNN.Neuromorphic.Reservoir.csproj" />
+    <ProjectReference Include="..\103KNN.Neuromorphic.Tasks\103KNN.Neuromorphic.Tasks.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,35 @@
+{
+  "wine_quality.csv": {
+    "name": "Wine Quality",
+    "task": "regression",
+    "inputDim": 11,
+    "outputDim": 1,
+    "samples": 20,
+    "suggestedTopology": "11-32-16-1",
+    "targetMse": 0.01,
+    "maxEpochs": 2000,
+    "description": "Predict wine quality from physicochemical properties (UCI)"
+  },
+  "concrete_strength.csv": {
+    "name": "Concrete Strength",
+    "task": "regression",
+    "inputDim": 8,
+    "outputDim": 1,
+    "samples": 20,
+    "suggestedTopology": "8-32-16-1",
+    "targetMse": 0.01,
+    "maxEpochs": 2000,
+    "description": "Predict concrete compressive strength from ingredients (UCI)"
+  },
+  "energy_efficiency.csv": {
+    "name": "Energy Efficiency",
+    "task": "regression",
+    "inputDim": 8,
+    "outputDim": 2,
+    "samples": 20,
+    "suggestedTopology": "8-32-16-2",
+    "targetMse": 0.01,
+    "maxEpochs": 2000,
+    "description": "Predict heating/cooling load from building parameters (UCI)"
+  }
+}

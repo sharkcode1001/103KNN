@@ -1,0 +1,69 @@
+# GitHub Auto-Labeler Configuration
+# Usage: .github/workflows/labeler.yml references this
+
+# Core
+area:core:
+  - "103KNN.Neuromorphic.Core/**"
+  - "**/NeuromorphicFeedforwardNetwork*"
+  - "**/NeuromorphicTrainableNetwork*"
+  - "**/CognitiveLifNeuron*"
+  - "**/TimeToFirstSpikeEncoder*"
+  - "**/StdpSynapticTrainer*"
+  - "**/NeuromorphicModelPersistence*"
+
+area:recurrent:
+  - "103KNN.Neuromorphic.Recurrent/**"
+  - "**/NeuromorphicRecurrentNetwork*"
+  - "**/NeuromorphicRecurrentBPTT*"
+
+area:convolutional:
+  - "103KNN.Neuromorphic.Convolutional/**"
+  - "**/NeuromorphicConv1DNetwork*"
+  - "**/NeuromorphicConv2DNetwork*"
+  - "**/Conv1DLayer*"
+  - "**/Conv2DLayer*"
+
+area:reservoir:
+  - "103KNN.Neuromorphic.Reservoir/**"
+  - "**/NeuromorphicReservoirNetwork*"
+  - "**/ReservoirLayer*"
+  - "**/ReadoutLayer*"
+
+area:tasks:
+  - "103KNN.Neuromorphic.Tasks/**"
+  - "**/NeuromorphicTasks*"
+
+area:studio:
+  - "103KNN/Studio/**"
+  - "103KNN/MainWindow*"
+  - "103KNN/ModelTrainerEngine*"
+
+area:packaging:
+  - "*.csproj"
+  - "Directory.Build.props"
+  - ".github/workflows/**"
+  - "*.nuspec"
+
+# Experimental label for pre-release files
+experimental:
+  - "103KNN.Neuromorphic.*/**"
+  - "!103KNN.Neuromorphic/**"
+  - "!103KNN/**"
+  - "!Nowral/**"
+  - "!NewNow/**"
+  - "!LibQuid/**"
+  - "!NowLib/**"
+
+# Performance-related
+performance:
+  - "**/SIMD*"
+  - "**/Parallel*"
+  - "**/Vector*"
+  - "**/ThreadLocal*"
+  - "**/Span*"
+
+# Breaking change detection
+breaking-change:
+  - "*.csproj"
+  - "**/public*.cs"
+  - "**/interface*.cs"

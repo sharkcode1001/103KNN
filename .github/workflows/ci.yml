@@ -1,0 +1,95 @@
+name: CI - Build, Test, Pack
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DOTNET_VERSION: '10.0.x'
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # For SourceLink
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore 103KNN.slnx
+
+      - name: Build (Release)
+        run: dotnet build 103KNN.slnx --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test 103KNN.Neuromorphic.Tests/103KNN.Neuromorphic.Tests.csproj --configuration Release --no-build --verbosity normal
+
+      - name: Pack (Pre-release)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        run: |
+          dotnet pack 103KNN.Neuromorphic.Core/103KNN.Neuromorphic.Core.csproj -c Release -o ./artifacts --no-build
+          dotnet pack 103KNN.Neuromorphic.Recurrent/103KNN.Neuromorphic.Recurrent.csproj -c Release -o ./artifacts --no-build
+          dotnet pack 103KNN.Neuromorphic.Convolutional/103KNN.Neuromorphic.Convolutional.csproj -c Release -o ./artifacts --no-build
+          dotnet pack 103KNN.Neuromorphic.Reservoir/103KNN.Neuromorphic.Reservoir.csproj -c Release -o ./artifacts --no-build
+          dotnet pack 103KNN.Neuromorphic.Tasks/103KNN.Neuromorphic.Tasks.csproj -c Release -o ./artifacts --no-build
+          dotnet pack 103KNN.Neuromorphic.Meta/103KNN.Neuromorphic.csproj -c Release -o ./artifacts --no-build
+
+      - name: Upload Artifacts
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: actions/upload-artifact@v4
+        with:
+          name: nupkgs
+          path: ./artifacts/*.nupkg
+          retention-days: 7
+
+      - name: Upload Symbols
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: actions/upload-artifact@v4
+        with:
+          name: snupkgs
+          path: ./artifacts/*.snupkg
+          retention-days: 7
+
+  publish-nuget:
+    needs: build-and-test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && github.repository == 'sharkcode1001/103KNN'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Download Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: nupkgs
+          path: ./artifacts
+
+      - name: Download Symbols
+        uses: actions/download-artifact@v4
+        with:
+          name: snupkgs
+          path: ./artifacts
+
+      - name: Publish to NuGet
+        run: |
+          for pkg in ./artifacts/*.nupkg; do
+            echo "Publishing $pkg"
+            dotnet nuget push "$pkg" --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
+          for sym in ./artifacts/*.snupkg; do
+            echo "Publishing symbols $sym"
+            dotnet nuget push "$sym" --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done

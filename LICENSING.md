@@ -1,40 +1,35 @@
-# 103KNN & 103KNN.Neuromorphic — Licensing
+# Licensing Details for 103KNN
 
-**Copyright © 2024–2026 Erisnel Lora Sugve**
+## Dual-Licensing Model
 
-`103KNN` and `103KNN.Neuromorphic` are offered under a **Dual-Licensing Model**:
+This project is released under a **dual-licensing model**:
 
----
+### 1. Open Source & Academic Use (GNU GPLv3)
 
-## 1. Open Source & Academic Use (GNU GPLv3)
-This project is licensed under the **GNU General Public License v3.0 (GPLv3)**.
-You may use, study, modify, and redistribute this work freely, provided that **any derivative work or distribution is also released with its complete source code under the GPLv3**.
+- Licensed under the **GNU General Public License v3.0 (GPLv3)**
+- You may use, study, modify, and redistribute this software provided that any derivative works or distributions are also released with full source code under the terms of the GNU GPLv3
+- Full GPLv3 text: https://www.gnu.org/licenses/gpl-3.0.txt
+- Applies to all packages: `103KNN.Neuromorphic.Core`, `103KNN.Neuromorphic.Recurrent`, `103KNN.Neuromorphic.Convolutional`, `103KNN.Neuromorphic.Reservoir`, `103KNN.Neuromorphic.Tasks`, `103KNN.Neuromorphic` (meta-package)
 
-- Official GPLv3 text: <https://www.gnu.org/licenses/gpl-3.0.txt>
+### 2. Commercial & Private Use (Private Commercial License)
 
----
+- For implementation or integration of 103KNN or 103KNN.Neuromorphic in proprietary products, closed-source systems, or commercial ventures where the user does not disclose their full source code under GPLv3, a **Private Commercial License** is strictly required from the author
+- Contact: Erisnel Lora Sugve (lorasugve@gmail.com)
 
-## 2. Commercial & Closed-Source Use (Private Commercial License)
-If you wish to use, embed, or distribute `103KNN` or `103KNN.Neuromorphic` (including its TTFS spike encoding, LIF neurons, STDP / Surrogate-Gradient learning, and sparse topology engine) inside a **proprietary product, closed-source system, or commercial service** without disclosing your source code under GPLv3, a **Private Commercial License** from the author is strictly required.
+## Third-Party Components
 
----
+The desktop studio (`103KNN` WPF application) links third-party packages:
+- **TorchSharp** - Apache License 2.0
+- **ParquetSharp** - Apache License 2.0
 
-## 3. All Rights Reserved
-Except as expressly permitted under the GNU GPLv3, all rights are reserved. Any proprietary or closed-source commercial implementation without prior written agreement from the author is prohibited.
+**103KNN.Neuromorphic packages (Core, Recurrent, Convolutional, Reservoir, Tasks, Meta) are 100% original C# code with zero third-party dependencies.**
 
----
+## Package-Specific Notes
 
-## 4. License Matrix & Third-Party Dependencies
-- **`103KNN.Neuromorphic`** (Core SNN Engine): 100% original C# code with **zero** third-party dependencies — Dual-licensed (GNU GPLv3 / Private Commercial License).
-- **`NowLib`, `Nowral`, `NewNow`, `LibQuid`** (Solution Modules): Original project modules — Dual-licensed (GNU GPLv3 / Private Commercial License); `Nowral`, `NewNow`, and `LibQuid` reference `TorchSharp`.
-- **`103KNN` (Desktop Studio)**: Dual-licensed (GNU GPLv3 / Private Commercial License), integrating the following third-party NuGet dependencies:
-  - **`TorchSharp`** (`0.105.2`): **MIT License** (`TorchSharp-cpu` bundles native `libtorch` binaries under **BSD-3-Clause**).
-  - **`Microsoft.ML` & `Microsoft.ML.FastTree`** (`4.0.2`): **MIT License**.
-  - **`ParquetSharp`** (`21.0.0`): **Apache License 2.0**.
+All NuGet packages under the `103KNN.Neuromorphic.*` namespace follow the same dual-licensing model. Installing any of these packages via NuGet constitutes acceptance of the GPLv3 terms for open-source use, or requires a Commercial License for proprietary use.
 
----
+## Contact
 
-## Contact for Commercial Licensing
-- **Author:** Erisnel Lora Sugve  
-- **Email:** `lorasugve@gmail.com`  
+- **Author:** Erisnel Lora Sugve
+- **Email:** lorasugve@gmail.com
 - **Location:** Santiago de Cuba, Cuba

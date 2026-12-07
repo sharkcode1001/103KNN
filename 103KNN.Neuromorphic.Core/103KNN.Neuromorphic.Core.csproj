@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <RootNamespace>_103KNN.Neuromorphic</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>103KNN.Neuromorphic.Core</PackageId>
+    <Version>1.0.1-alpha.2</Version>
+    <Authors>Erisnel Lora Sugve</Authors>
+    <Company>sharkcode1001</Company>
+    <Copyright>Copyright (c) 2024-2026 Erisnel Lora Sugve</Copyright>
+    <Description>Pure C# SIMD-accelerated Spiking Neural Network core engine: Feedforward SNN, TTFS encoding, LIF neurons, STDP/Surrogate-Gradient training, sparse event-driven inference, JSON persistence with embedded Min/Max normalization. Zero external dependencies.
+
+⚠️ EARLY ACCESS / RESEARCH PREVIEW: This package implements novel neuromorphic architectures under active development. APIs may change between minor versions. Not recommended for production-critical systems without thorough validation. See GitHub for known limitations and roadmap.</Description>
+    <PackageTags>snn;spiking-neural-network;neuromorphic;feedforward;machine-learning;ai;simd;edge-ai;dotnet;alpha;experimental;research</PackageTags>
+    <PackageProjectUrl>https://github.com/sharkcode1001/103KNN</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/sharkcode1001/103KNN</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <DebugType>portable</DebugType>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <Deterministic>true</Deterministic>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Recurrent" />
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Convolutional" />
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Reservoir" />
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Tasks" />
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

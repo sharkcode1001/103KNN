@@ -1,0 +1,24 @@
+{
+  "iris.csv": {
+    "name": "Iris Classification",
+    "task": "classification",
+    "inputDim": 4,
+    "outputDim": 3,
+    "samples": 150,
+    "suggestedTopology": "4-16-8-3",
+    "targetMse": 0.01,
+    "maxEpochs": 2000,
+    "description": "Classic 3-class flower classification (UCI)"
+  },
+  "breast_cancer.csv": {
+    "name": "Breast Cancer Wisconsin",
+    "task": "classification",
+    "inputDim": 30,
+    "outputDim": 2,
+    "samples": 19,
+    "suggestedTopology": "30-64-32-2",
+    "targetMse": 0.01,
+    "maxEpochs": 2000,
+    "description": "Binary malignant/benign diagnosis from cell nuclei features (UCI)"
+  }
+}

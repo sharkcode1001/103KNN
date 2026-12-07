@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>103KNN.Neuromorphic.Reservoir</name>
+    </assembly>
+    <members>
+        <member name="T:_103KNN.Neuromorphic.Reservoir.NeuromorphicReservoirNetwork">
+            <summary>
+            Liquid State Machine / Echo State Network with spiking neurons.
+            Fixed random sparse reservoir with trainable readout layer only.
+            Zero-backprop training for ultra-fast edge deployment.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Reservoir.NeuromorphicReservoirNetwork.GetReadoutWeights">
+            <summary>
+            Obtiene los pesos del readout (copia).
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Reservoir.NeuromorphicReservoirNetwork.SetReadoutWeights(System.Single[],System.Single[])">
+            <summary>
+            Establece los pesos del readout.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Reservoir.NeuromorphicReservoirNetwork.Step(System.ReadOnlySpan{System.Single})">
+            <summary>
+            Processes a single time step, updating reservoir state.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Reservoir.NeuromorphicReservoirNetwork.ProcessSequence(System.Single[][])">
+            <summary>
+            Processes a sequence, returning outputs for each step.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Reservoir.NeuromorphicReservoirNetwork.TrainReadout(System.Single[][],System.Single[][],System.Single)">
+            <summary>
+            Trains the readout layer using Ridge Regression (closed-form).
+            Zero backprop - only linear algebra on collected states.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Reservoir.NeuromorphicReservoirNetwork.UpdateReadoutOnline(System.ReadOnlySpan{System.Single},System.ReadOnlySpan{System.Single},System.Single)">
+            <summary>
+            Online update of readout weights using RLS (Recursive Least Squares).
+            </summary>
+        </member>
+    </members>
+</doc>

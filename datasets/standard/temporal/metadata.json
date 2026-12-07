@@ -1,0 +1,24 @@
+{
+  "narma10.csv": {
+    "name": "NARMA10",
+    "task": "temporal",
+    "inputDim": 1,
+    "outputDim": 1,
+    "samples": 50,
+    "suggestedTopology": "1-32-16-1",
+    "targetMse": 0.001,
+    "maxEpochs": 3000,
+    "description": "Nonlinear autoregressive moving average (10th order) - benchmark for temporal models"
+  },
+  "mackey_glass.csv": {
+    "name": "Mackey-Glass",
+    "task": "temporal",
+    "inputDim": 1,
+    "outputDim": 1,
+    "samples": 61,
+    "suggestedTopology": "1-32-16-1",
+    "targetMse": 0.001,
+    "maxEpochs": 3000,
+    "description": "Chaotic time series from delay differential equation - benchmark for temporal models"
+  }
+}

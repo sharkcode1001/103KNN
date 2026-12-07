@@ -1,0 +1,62 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>103KNN.Neuromorphic.Recurrent</name>
+    </assembly>
+    <members>
+        <member name="T:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentBPTT">
+            <summary>
+            Simple BPTT trainer for NeuromorphicRecurrentNetwork.
+            Uses finite differences for gradient approximation (simpler, no reflection needed).
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentBPTT.TrainSequence(System.Single[][],System.Single[][])">
+            <summary>
+            Trains on a sequence using finite-difference gradient approximation.
+            Simpler than full BPTT but works without reflection.
+            </summary>
+        </member>
+        <member name="T:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentNetwork">
+            <summary>
+            Recurrent Spiking Neural Network with temporal memory for sequential processing.
+            Uses a feedforward backbone with recurrent connections on the hidden layer.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentNetwork.Step(System.ReadOnlySpan{System.Single})">
+            <summary>
+            Processes a single time step, updating hidden state and returning output.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentNetwork.ProcessSequence(System.Single[][])">
+            <summary>
+            Processes a sequence of inputs, returning outputs for each step.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentNetwork.TrainSequence(System.Single[][],System.Single[][],System.Single,System.Single,System.Int32)">
+            <summary>
+            Trains on a sequence using truncated BPTT with surrogate gradients.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentNetwork.ResetState">
+            <summary>
+            Resets the hidden state to zeros.
+            </summary>
+        </member>
+        <member name="M:_103KNN.Neuromorphic.Recurrent.NeuromorphicRecurrentNetwork.GetHiddenActivations(System.Single[])">
+            <summary>
+            Gets the hidden layer activations (layer 0 of backbone = first hidden layer).
+            Used by BPTT trainer for gradient computation.
+            </summary>
+        </member>
+        <member name="T:_103KNN.Neuromorphic.Recurrent.RecurrentConnection">
+            <summary>
+            Recurrent connection with source, target, and weight.
+            </summary>
+        </member>
+        <member name="T:_103KNN.Neuromorphic.Recurrent.RecurrenceType">
+            <summary>
+            Type of recurrence topology.
+            </summary>
+        </member>
+    </members>
+</doc>

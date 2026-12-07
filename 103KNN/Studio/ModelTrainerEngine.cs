@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using _103KNN.Neuromorphic.Core;
+using _103KNN.Neuromorphic.Recurrent;
+using _103KNN.Neuromorphic.Reservoir;
 using _103KNN.Neuromorphic.Training;
 using LibQuid;
 using NewNow;
@@ -17,6 +20,14 @@ using static TorchSharp.torch;
 
 namespace _103KNN.Studio;
 
+public sealed class NeuroAblationConfig
+{
+    public bool UseStdp { get; set; } = true;
+    public bool UseLateralInhibition { get; set; } = true;
+    public bool UseStrictSpiking { get; set; } = false;
+    public bool UseThresholdAdaptation { get; set; } = true;
+}
+
 /// <summary>
 /// Motor unificado de entrenamiento, inferencia y persistencia para las 4 arquitecturas:
 /// Nowral (Estática), LibQuid (Líquida), NewNow (Dinámica) y 103KNN Neuromorphic (SNN).
@@ -25,14 +36,19 @@ public sealed class ModelTrainerEngine : IDisposable
 {
     private const int LiquidWindowSize = 5;
 
+    private NeuroAblationConfig _neuroAblation = new();
+
     private NowralNetwork? _nowralNet;
     private LibQuidNetwork? _libQuidNet;
     private NewNowNetwork? _newNowNet;
-    private NeuromorphicTrainableNetwork? _neuroNet;
+    private NeuromorphicFeedforwardNetwork? _neuroNet;
+    private NeuromorphicRecurrentNetwork? _neuroRecurrentNet;
+    private NeuromorphicReservoirNetwork? _neuroReservoirNet;
     private TabularTreeEnsemble? _treeEnsemble;
     private StandardMlpNetwork? _stdMlpNet;
     private ResNetTabularNetwork? _resNetNet;
     private LstmTabularNetwork? _lstmNet;
+    private int _seed = 103;
 
     private torch.optim.Optimizer? _torchOptimizer;
     private CancellationTokenSource? _cts;
@@ -69,12 +85,58 @@ public sealed class ModelTrainerEngine : IDisposable
     public event Action? OnProgressUpdated;
     public event Action<bool>? OnTrainingStateChanged;
     public event Action<List<ConnectionMap>>? OnTopologyChanged;
+    public event Action<int, float>? OnEpochCompleted; // epoch, mse
+
+    // Memory tracking (delta from pre-run baseline to avoid cross-model contamination)
+    private long _baselineWorkingSetBytes = 0;
+    private long _baselineManagedMemoryBytes = 0;
+    private long _peakWorkingSetBytes = 0;
+    private long _peakManagedMemoryBytes = 0;
+    private Timer? _memorySampler;
+
+    public long PeakWorkingSetMB => _peakWorkingSetBytes / (1024 * 1024);
+    public long PeakManagedMemoryMB => _peakManagedMemoryBytes / (1024 * 1024);
+
+    private void StartMemorySampling()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        var process = Process.GetCurrentProcess();
+        process.Refresh();
+        _baselineWorkingSetBytes = process.WorkingSet64;
+        _baselineManagedMemoryBytes = GC.GetTotalMemory(false);
+        _peakWorkingSetBytes = 0;
+        _peakManagedMemoryBytes = 0;
+
+        _memorySampler?.Dispose();
+        _memorySampler = new Timer(_ =>
+        {
+            try
+            {
+                process.Refresh();
+                long wsDelta = Math.Max(0, process.WorkingSet64 - _baselineWorkingSetBytes);
+                long managedDelta = Math.Max(0, GC.GetTotalMemory(false) - _baselineManagedMemoryBytes);
+                if (wsDelta > _peakWorkingSetBytes) _peakWorkingSetBytes = wsDelta;
+                if (managedDelta > _peakManagedMemoryBytes) _peakManagedMemoryBytes = managedDelta;
+            }
+            catch { }
+        }, null, 0, 50); // sample every 50ms
+    }
+
+    private void StopMemorySampling()
+    {
+        _memorySampler?.Dispose();
+    }
 
     public void Initialize(
         NetworkArchitectureType architecture,
         List<ConnectionMap> maps,
         IActivation activation,
-        TrainingSettings settings)
+        TrainingSettings settings,
+        NeuroAblationConfig? neuroAblation = null,
+        int seed = 103)
     {
         Stop();
         DisposeNetworks();
@@ -83,9 +145,14 @@ public sealed class ModelTrainerEngine : IDisposable
         Maps = maps.Select(CloneMap).ToList();
         Activation = activation;
         Settings = settings;
+        _neuroAblation = neuroAblation ?? new NeuroAblationConfig();
+        _seed = seed;
         CurrentEpoch = 0;
         CurrentMSE = 0f;
         LastOpsOrSpikes = 0;
+        LastLifFiredCount = 0;
+        LastPropagatedEventCount = 0;
+        LastSynapticOpsCount = 0;
         _liquidPredictionBuffer.Clear();
         _lstmPredictionBuffer.Clear();
 
@@ -94,12 +161,14 @@ public sealed class ModelTrainerEngine : IDisposable
         switch (Architecture)
         {
             case NetworkArchitectureType.Nowral:
+                torch.manual_seed(_seed);
                 _nowralNet = new NowralNetwork(Maps, Activation);
                 _torchOptimizer = CreateTorchOptimizer(_nowralNet.parameters());
                 LastOpsOrSpikes = Maps.Sum(m => (long)m.Connections.Count);
                 break;
 
             case NetworkArchitectureType.LibQuid:
+                torch.manual_seed(_seed);
                 _libQuidNet = new LibQuidNetwork(Maps);
                 _libQuidNet.to(ScalarType.Float32);
                 _torchOptimizer = CreateTorchOptimizer(_libQuidNet.parameters());
@@ -108,6 +177,7 @@ public sealed class ModelTrainerEngine : IDisposable
                 break;
 
             case NetworkArchitectureType.NewNow:
+                torch.manual_seed(_seed);
                 _newNowNet = new NewNowNetwork(Maps, Activation);
                 _torchOptimizer = CreateTorchOptimizer(_newNowNet.parameters());
                 LastOpsOrSpikes = Maps.Sum(m => (long)m.Connections.Count);
@@ -115,16 +185,68 @@ public sealed class ModelTrainerEngine : IDisposable
 
             case NetworkArchitectureType.Neuromorphic:
                 var neuroMaps = ToNeuromorphicMaps(Maps);
-                _neuroNet = new NeuromorphicTrainableNetwork(neuroMaps, new CognitiveConfig
+                _neuroNet = new NeuromorphicFeedforwardNetwork(neuroMaps, new CognitiveConfig
                 {
                     BaseThreshold = 0.25f,
                     MembraneDecay = 0.90f,
-                    LateralInhibitionFactor = 0.05f,
-                    ThresholdAdaptationRate = 0.02f,
+                    LateralInhibitionFactor = _neuroAblation.UseLateralInhibition ? 0.05f : 0.0f,
+                    ThresholdAdaptationRate = _neuroAblation.UseThresholdAdaptation ? 0.02f : 0.0f,
+                    ExecutionMode = _neuroAblation.UseStrictSpiking
+                        ? NeuromorphicExecutionMode.StrictSpiking
+                        : NeuromorphicExecutionMode.Hybrid,
                     TimeWindow = 1.0f
-                });
+                }, seed: _seed);
                 LastOpsOrSpikes = 0;
                 break;
+
+            case NetworkArchitectureType.NeuromorphicRecurrent:
+            {
+                int recHidden = Maps.Count > 1 ? Maps[0].TargetSize : 32;
+                _neuroRecurrentNet = new NeuromorphicRecurrentNetwork(
+                    inputSize: Maps[0].SourceSize,
+                    hiddenSize: recHidden,
+                    outputSize: Maps[^1].TargetSize,
+                    config: new CognitiveConfig
+                    {
+                        BaseThreshold = 0.25f,
+                        MembraneDecay = 0.90f,
+                        LateralInhibitionFactor = _neuroAblation.UseLateralInhibition ? 0.05f : 0.0f,
+                        ThresholdAdaptationRate = _neuroAblation.UseThresholdAdaptation ? 0.02f : 0.0f,
+                        ExecutionMode = _neuroAblation.UseStrictSpiking
+                            ? NeuromorphicExecutionMode.StrictSpiking
+                            : NeuromorphicExecutionMode.Hybrid,
+                        TimeWindow = 1.0f
+                    },
+                    seed: _seed,
+                    recurrenceType: RecurrenceType.Sparse,
+                    recurrentSparsity: 0.1f);
+                LastOpsOrSpikes = (long)Maps[0].SourceSize * recHidden
+                    + (long)(recHidden * recHidden * 0.1f)
+                    + (long)recHidden * Maps[^1].TargetSize;
+                break;
+            }
+
+            case NetworkArchitectureType.NeuromorphicReservoir:
+            {
+                int resSize = Math.Max(64, Maps.Count > 1 ? Maps[0].TargetSize * 2 : 128);
+                _neuroReservoirNet = new NeuromorphicReservoirNetwork(
+                    inputSize: Maps[0].SourceSize,
+                    reservoirSize: resSize,
+                    outputSize: Maps[^1].TargetSize,
+                    config: new CognitiveConfig
+                    {
+                        BaseThreshold = 0.25f,
+                        MembraneDecay = 0.90f,
+                        TimeWindow = 1.0f
+                    },
+                    seed: _seed,
+                    spectralRadius: 0.9f,
+                    sparsity: 0.1f,
+                    inputScaling: 0.5f,
+                    leakingRate: 0.3f);
+                LastOpsOrSpikes = (long)(resSize * resSize * 0.1f) + (long)resSize * Maps[^1].TargetSize;
+                break;
+            }
 
             case NetworkArchitectureType.FastTree:
             case NetworkArchitectureType.FastForest:
@@ -137,12 +259,14 @@ public sealed class ModelTrainerEngine : IDisposable
                 break;
 
             case NetworkArchitectureType.StandardMlp:
+                torch.manual_seed(_seed);
                 _stdMlpNet = new StandardMlpNetwork(GetLayerSizes(), Activation);
                 _torchOptimizer = CreateTorchOptimizer(_stdMlpNet.parameters());
                 LastOpsOrSpikes = Maps.Sum(m => (long)m.SourceSize * m.TargetSize);
                 break;
 
             case NetworkArchitectureType.ResNetTabular:
+                torch.manual_seed(_seed);
                 int hiddenW = Maps.Count > 1 ? Maps[0].TargetSize : 32;
                 _resNetNet = new ResNetTabularNetwork(Maps[0].SourceSize, hiddenW, Maps[^1].TargetSize, numBlocks: 2);
                 _torchOptimizer = CreateTorchOptimizer(_resNetNet.parameters());
@@ -150,6 +274,7 @@ public sealed class ModelTrainerEngine : IDisposable
                 break;
 
             case NetworkArchitectureType.Lstm:
+                torch.manual_seed(_seed);
                 int lstmH = Maps.Count > 1 ? Maps[0].TargetSize : 32;
                 _lstmNet = new LstmTabularNetwork(Maps[0].SourceSize, lstmH, Maps[^1].TargetSize);
                 _torchOptimizer = CreateTorchOptimizer(_lstmNet.parameters());
@@ -158,8 +283,68 @@ public sealed class ModelTrainerEngine : IDisposable
                 break;
         }
 
-        OnLog?.Invoke($"Red [{Architecture}] inicializada. Capas: {string.Join("-", GetLayerSizes())}");
+        OnLog?.Invoke($"Red [{Architecture}] inicializada (seed={_seed}). Capas: {string.Join("-", GetLayerSizes())}");
         OnProgressUpdated?.Invoke();
+    }
+
+    public static List<ConnectionMap> AdjustMapsForMatchMode(
+        NetworkArchitectureType arch,
+        List<ConnectionMap> baseMaps,
+        ParamsMatchMode matchMode)
+    {
+        if (matchMode == ParamsMatchMode.None || baseMaps.Count < 2)
+            return baseMaps;
+
+        // Reference budget from base topology (Feedforward / SNN parameter count)
+        long refBudget = baseMaps.Sum(m => (long)m.SourceSize * m.TargetSize + m.TargetSize);
+        int inDim = baseMaps[0].SourceSize;
+        int outDim = baseMaps[^1].TargetSize;
+
+        if (arch == NetworkArchitectureType.ResNetTabular)
+        {
+            // ResNetTabular (2 blocks): in*h + 4*h*h + h*out ≈ refBudget -> solve 4h^2 + (in+out)h - refBudget = 0
+            double a = 4.0;
+            double b = inDim + outDim;
+            double disc = Math.Max(0, b * b + 4.0 * a * refBudget);
+            int matchedH = Math.Clamp((int)Math.Round((-b + Math.Sqrt(disc)) / (2.0 * a)), 4, 256);
+            return BuildDenseMaps(inDim, matchedH, outDim);
+        }
+
+        if (arch == NetworkArchitectureType.Lstm)
+        {
+            // LSTM: 4*(in + h)*h + h*out ≈ refBudget (or * LiquidWindowSize for FLOPs)
+            double factor = matchMode == ParamsMatchMode.Flops ? LiquidWindowSize : 1.0;
+            double a = 4.0 * factor;
+            double b = 4.0 * inDim * factor + outDim;
+            double disc = Math.Max(0, b * b + 4.0 * a * refBudget);
+            int matchedH = Math.Clamp((int)Math.Round((-b + Math.Sqrt(disc)) / (2.0 * a)), 4, 256);
+            return BuildDenseMaps(inDim, matchedH, outDim);
+        }
+
+        return baseMaps;
+    }
+
+    private static List<ConnectionMap> BuildDenseMaps(int inDim, int hidden, int outDim)
+    {
+        var m1 = new ConnectionMap(inDim, hidden);
+        for (int i = 0; i < inDim; i++)
+            for (int j = 0; j < hidden; j++)
+                m1.Connections.Add(new ConnectionRecord(i, j));
+
+        var m2 = new ConnectionMap(hidden, outDim);
+        for (int i = 0; i < hidden; i++)
+            for (int j = 0; j < outDim; j++)
+                m2.Connections.Add(new ConnectionRecord(i, j));
+
+        return new List<ConnectionMap> { m1, m2 };
+    }
+
+    public void ResetTemporalState()
+    {
+        _liquidPredictionBuffer.Clear();
+        _lstmPredictionBuffer.Clear();
+        _neuroRecurrentNet?.ResetState();
+        _neuroReservoirNet?.ResetState();
     }
 
     public int[] GetLayerSizes()
@@ -289,6 +474,8 @@ public sealed class ModelTrainerEngine : IDisposable
         OnTrainingStateChanged?.Invoke(true);
         OnLog?.Invoke($"🚀 Entrenamiento [{Architecture}] iniciado (Objetivo MSE <= {targetError:F6})...");
 
+        StartMemorySampling();
+
         try
         {
             await Task.Run(() => RunTrainingLoop(targetError, maxEpochs, _cts.Token));
@@ -303,6 +490,7 @@ public sealed class ModelTrainerEngine : IDisposable
         }
         finally
         {
+            StopMemorySampling();
             IsTraining = false;
             OnTrainingStateChanged?.Invoke(false);
             OnProgressUpdated?.Invoke();
@@ -312,6 +500,7 @@ public sealed class ModelTrainerEngine : IDisposable
     public void Stop()
     {
         try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+        StopMemorySampling();
     }
 
     /// <summary>
@@ -322,8 +511,7 @@ public sealed class ModelTrainerEngine : IDisposable
     {
         if (testInputs.Length == 0 || testTargets.Length == 0 || Maps.Count == 0) return float.NaN;
 
-        _liquidPredictionBuffer.Clear();
-        _lstmPredictionBuffer.Clear();
+        ResetTemporalState();
         double totalSqErr = 0;
         int evaluated = 0;
         int outDim = Maps[^1].TargetSize;
@@ -461,6 +649,18 @@ public sealed class ModelTrainerEngine : IDisposable
                 if (notifyProgress) OnProgressUpdated?.Invoke();
                 break;
 
+            case NetworkArchitectureType.NeuromorphicRecurrent:
+                if (_neuroRecurrentNet == null) { errorMsg = "Red Neuromórfica Recurrente no inicializada."; return null; }
+                pred = _neuroRecurrentNet.Step(input);
+                if (notifyProgress) OnProgressUpdated?.Invoke();
+                break;
+
+            case NetworkArchitectureType.NeuromorphicReservoir:
+                if (_neuroReservoirNet == null) { errorMsg = "Red Neuromórfica Reservoir no inicializada."; return null; }
+                pred = _neuroReservoirNet.Step(input);
+                if (notifyProgress) OnProgressUpdated?.Invoke();
+                break;
+
             case NetworkArchitectureType.FastTree:
             case NetworkArchitectureType.FastForest:
                 if (_treeEnsemble == null) { errorMsg = "Modelo tabular no inicializado."; return null; }
@@ -593,6 +793,18 @@ public sealed class ModelTrainerEngine : IDisposable
             return;
         }
 
+        if (Architecture == NetworkArchitectureType.NeuromorphicRecurrent)
+        {
+            TrainNeuromorphicRecurrentLoop(targetError, maxEpochs, token);
+            return;
+        }
+
+        if (Architecture == NetworkArchitectureType.NeuromorphicReservoir)
+        {
+            TrainNeuromorphicReservoirLoop();
+            return;
+        }
+
         if (Architecture == NetworkArchitectureType.FastTree || Architecture == NetworkArchitectureType.FastForest)
         {
             if (_treeEnsemble == null || _normInputs == null || _normTargets == null) return;
@@ -636,10 +848,10 @@ public sealed class ModelTrainerEngine : IDisposable
         if (_torchOptimizer == null || _normInputs == null || _normTargets == null) return;
 
         int numSamples = _normInputs.Length;
-        int batchSize = numSamples > 2000 ? Math.Max(Settings.BatchSize, 512) : Math.Max(1, Settings.BatchSize);
+        int batchSize = Math.Max(1, Math.Min(Settings.BatchSize, numSamples));
         int inDim = _normInputs[0].Length;
         int outDim = _normTargets[0].Length;
-        var rng = new Random(103);
+        var rng = new Random(_seed);
         int[] indices = Enumerable.Range(0, numSamples).ToArray();
 
         while (!token.IsCancellationRequested)
@@ -676,6 +888,7 @@ public sealed class ModelTrainerEngine : IDisposable
             CurrentEpoch++;
             CurrentMSE = epochError / numSamples;
             OnProgressUpdated?.Invoke();
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
             if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
         }
     }
@@ -701,6 +914,7 @@ public sealed class ModelTrainerEngine : IDisposable
             CurrentEpoch++;
             CurrentMSE = _lstmNet.TrainStep(tIn, tOut, _torchOptimizer);
             if (CurrentEpoch % 5 == 0) OnProgressUpdated?.Invoke();
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
             if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
         }
     }
@@ -710,18 +924,48 @@ public sealed class ModelTrainerEngine : IDisposable
         if (_nowralNet == null || _torchOptimizer == null || _normInputs == null || _normTargets == null) return;
         _nowralNet.train();
 
-        var flatIn = _normInputs.SelectMany(x => x).ToArray();
-        var flatOut = _normTargets.SelectMany(x => x).ToArray();
-        using var tIn = torch.tensor(flatIn, new long[] { _normInputs.Length, _normInputs[0].Length }, ScalarType.Float32);
-        using var tOut = torch.tensor(flatOut, new long[] { _normTargets.Length, _normTargets[0].Length }, ScalarType.Float32);
+        int numSamples = _normInputs.Length;
+        int batchSize = Math.Max(1, Math.Min(Settings.BatchSize, numSamples));
+        int inDim = _normInputs[0].Length;
+        int outDim = _normTargets[0].Length;
+        var rng = new Random(_seed);
+        int[] indices = Enumerable.Range(0, numSamples).ToArray();
 
         while (!token.IsCancellationRequested)
         {
-            using var scope = torch.NewDisposeScope();
+            float epochError = 0f;
+            for (int k = numSamples - 1; k > 0; k--)
+            {
+                int swapIdx = rng.Next(k + 1);
+                (indices[k], indices[swapIdx]) = (indices[swapIdx], indices[k]);
+            }
+
+            for (int i = 0; i < numSamples; i += batchSize)
+            {
+                if (token.IsCancellationRequested) return;
+                int currentBatch = Math.Min(batchSize, numSamples - i);
+                var bIn = new float[currentBatch * inDim];
+                var bOut = new float[currentBatch * outDim];
+
+                for (int b = 0; b < currentBatch; b++)
+                {
+                    int idx = indices[i + b];
+                    Array.Copy(_normInputs[idx], 0, bIn, b * inDim, inDim);
+                    Array.Copy(_normTargets[idx], 0, bOut, b * outDim, outDim);
+                }
+
+                using var scope = torch.NewDisposeScope();
+                using var tIn = torch.tensor(bIn, new long[] { currentBatch, inDim }, ScalarType.Float32);
+                using var tOut = torch.tensor(bOut, new long[] { currentBatch, outDim }, ScalarType.Float32);
+                float loss = _nowralNet.TrainStep(tIn, tOut, _torchOptimizer);
+                epochError += loss * currentBatch;
+            }
+
             CurrentEpoch++;
-            CurrentMSE = _nowralNet.TrainStep(tIn, tOut, _torchOptimizer);
+            CurrentMSE = epochError / numSamples;
 
             if (CurrentEpoch % 10 == 0) OnProgressUpdated?.Invoke();
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
             if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
         }
     }
@@ -748,6 +992,7 @@ public sealed class ModelTrainerEngine : IDisposable
             CurrentMSE = _libQuidNet.TrainStep(tIn, tOut, _torchOptimizer);
 
             if (CurrentEpoch % 5 == 0) OnProgressUpdated?.Invoke();
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
             if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
         }
     }
@@ -758,16 +1003,20 @@ public sealed class ModelTrainerEngine : IDisposable
         _newNowNet.train();
 
         int numSamples = _normInputs.Length;
-        int batchSize = numSamples > 2000 ? Math.Max(Settings.BatchSize, 128) : Math.Max(1, Settings.BatchSize);
+        int batchSize = Math.Max(1, Math.Min(Settings.BatchSize, numSamples));
         int inDim = _normInputs[0].Length;
         int outDim = _normTargets[0].Length;
-        var rng = new Random();
+        var rng = new Random(_seed);
         int[] indices = Enumerable.Range(0, numSamples).ToArray();
 
         while (!token.IsCancellationRequested)
         {
             float epochError = 0f;
-            indices = indices.OrderBy(_ => rng.Next()).ToArray();
+            for (int k = numSamples - 1; k > 0; k--)
+            {
+                int swapIdx = rng.Next(k + 1);
+                (indices[k], indices[swapIdx]) = (indices[swapIdx], indices[k]);
+            }
 
             for (int i = 0; i < numSamples; i += batchSize)
             {
@@ -792,6 +1041,7 @@ public sealed class ModelTrainerEngine : IDisposable
             CurrentEpoch++;
             CurrentMSE = epochError / numSamples;
             OnProgressUpdated?.Invoke();
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
             if (CurrentEpoch % 10 == 0) OnLog?.Invoke($"Época {CurrentEpoch} - MSE: {CurrentMSE:F8}");
             if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
         }
@@ -802,10 +1052,10 @@ public sealed class ModelTrainerEngine : IDisposable
         if (_neuroNet == null || _normInputs == null || _normTargets == null) return;
 
         int numSamples = _normInputs.Length;
-        int batchSize = numSamples > 2000 ? Math.Max(Settings.BatchSize, 256) : Math.Max(1, Settings.BatchSize);
-        float lr = (float)Settings.LearningRate * (batchSize >= 256 ? 1.5f : 1.0f);
-        float stdp = (float)Settings.StdpRate;
-        var rng = new Random(103);
+        int batchSize = Math.Max(1, Math.Min(Settings.BatchSize, numSamples));
+        float lr = (float)Settings.LearningRate;
+        float stdp = _neuroAblation.UseStdp ? (float)Settings.StdpRate : 0.0f;
+        var rng = new Random(_seed);
         int[] indices = Enumerable.Range(0, numSamples).ToArray();
         var bInFull = new float[batchSize][];
         var bOutFull = new float[batchSize][];
@@ -842,11 +1092,39 @@ public sealed class ModelTrainerEngine : IDisposable
             CurrentMSE = epochError / numSamples;
             LastOpsOrSpikes = _neuroNet.LastSpikesProcessed;
             OnProgressUpdated?.Invoke();
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
 
             if (CurrentEpoch % 10 == 0)
-                OnLog?.Invoke($"[SNN] Época {CurrentEpoch} - MSE: {CurrentMSE:F8} | Espigas/muestra: {LastOpsOrSpikes}");
+                OnLog?.Invoke($"[SNN] Época {CurrentEpoch} - MSE: {CurrentMSE:F8} | Espigas/muestra: {LastOpsOrSpikes} | STDP: {(_neuroAblation.UseStdp ? "ON" : "OFF")} | LatInh: {(_neuroAblation.UseLateralInhibition ? "ON" : "OFF")} | Strict: {(_neuroAblation.UseStrictSpiking ? "ON" : "OFF")} | ThreshAdapt: {(_neuroAblation.UseThresholdAdaptation ? "ON" : "OFF")}");
             if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
         }
+    }
+
+    private void TrainNeuromorphicRecurrentLoop(float targetError, long maxEpochs, CancellationToken token)
+    {
+        if (_neuroRecurrentNet == null || _normInputs == null || _normTargets == null) return;
+
+        float lr = (float)Settings.LearningRate;
+        float stdp = _neuroAblation.UseStdp ? (float)Settings.StdpRate : 0.0f;
+
+        while (!token.IsCancellationRequested)
+        {
+            CurrentEpoch++;
+            CurrentMSE = _neuroRecurrentNet.TrainSequence(_normInputs, _normTargets, lr, stdp);
+            if (CurrentEpoch % 5 == 0) OnProgressUpdated?.Invoke();
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
+            if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
+        }
+    }
+
+    private void TrainNeuromorphicReservoirLoop()
+    {
+        if (_neuroReservoirNet == null || _normInputs == null || _normTargets == null) return;
+
+        CurrentEpoch = 1;
+        CurrentMSE = _neuroReservoirNet.TrainReadout(_normInputs, _normTargets, ridgeLambda: 1e-4f);
+        OnProgressUpdated?.Invoke();
+        OnEpochCompleted?.Invoke(1, CurrentMSE);
     }
 
     public static (float[][] Inputs, float[][] Targets) GenerateSyntheticDataset(int inputDim, int outputDim, int sampleCount = 240)
@@ -968,7 +1246,12 @@ public sealed class ModelTrainerEngine : IDisposable
         _libQuidNet = null;
         _newNowNet?.Dispose();
         _newNowNet = null;
+        _neuroNet?.Dispose();
         _neuroNet = null;
+        _neuroRecurrentNet?.Dispose();
+        _neuroRecurrentNet = null;
+        _neuroReservoirNet?.Dispose();
+        _neuroReservoirNet = null;
         _treeEnsemble?.Dispose();
         _treeEnsemble = null;
         _stdMlpNet?.Dispose();

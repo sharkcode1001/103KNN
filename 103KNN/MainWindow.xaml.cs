@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +28,15 @@ public partial class MainWindow : Window
     private bool _isDarkTheme = false;
     private bool _isEnglish = true;
     private DispatcherTimer? _structureDebounce;
+    private List<LearningCurvePoint> _learningCurvePoints = new();
+    private BenchmarkSessionType _activeSessionType = BenchmarkSessionType.FeedforwardNeural;
+    private readonly Dictionary<BenchmarkSessionType, BenchmarkSessionState> _sessions = new()
+    {
+        [BenchmarkSessionType.FeedforwardNeural] = new(BenchmarkSessionType.FeedforwardNeural),
+        [BenchmarkSessionType.TemporalSequential] = new(BenchmarkSessionType.TemporalSequential),
+        [BenchmarkSessionType.TabularEnsembles] = new(BenchmarkSessionType.TabularEnsembles)
+    };
+    private BenchmarkSessionState ActiveSession => _sessions[_activeSessionType];
 
     public MainWindow()
     {
@@ -81,6 +91,157 @@ public partial class MainWindow : Window
 
         TxtActiveModelBadge.Text = FormatArchName(SelectedArchitecture);
         DesignerLog(_isEnglish ? "103KNN Neural Studio initialized." : "103KNN Neural Studio inicializado.");
+
+        LoadStandardDatasetsIntoComboBox();
+
+        // Ablation panel visibility tied to Neuromorphic checkboxes
+        ChkBenchNeuro.Checked += (_, _) => UpdateAblationVisibility();
+        ChkBenchNeuro.Unchecked += (_, _) => UpdateAblationVisibility();
+        ChkBenchNeuroRecurrent.Checked += (_, _) => UpdateAblationVisibility();
+        ChkBenchNeuroRecurrent.Unchecked += (_, _) => UpdateAblationVisibility();
+
+        SwitchBenchmarkSession(BenchmarkSessionType.FeedforwardNeural);
+    }
+
+    private void UpdateAblationVisibility()
+    {
+        if (ExpNeuroAblation == null) return;
+        bool show = (_activeSessionType == BenchmarkSessionType.FeedforwardNeural && ChkBenchNeuro.IsChecked == true)
+                 || (_activeSessionType == BenchmarkSessionType.TabularEnsembles && ChkBenchNeuro.IsChecked == true)
+                 || (_activeSessionType == BenchmarkSessionType.TemporalSequential && ChkBenchNeuroRecurrent.IsChecked == true);
+        ExpNeuroAblation.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BenchSession_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (sender == RadSessionFeedforward) SwitchBenchmarkSession(BenchmarkSessionType.FeedforwardNeural);
+        else if (sender == RadSessionTemporal) SwitchBenchmarkSession(BenchmarkSessionType.TemporalSequential);
+        else if (sender == RadSessionTrees) SwitchBenchmarkSession(BenchmarkSessionType.TabularEnsembles);
+    }
+
+    private void SwitchBenchmarkSession(BenchmarkSessionType sessionType)
+    {
+        _activeSessionType = sessionType;
+        var allowed = new HashSet<NetworkArchitectureType>(BenchmarkSessionState.GetArchitecturesForSession(sessionType));
+
+        ChkBenchNeuro.Visibility = allowed.Contains(NetworkArchitectureType.Neuromorphic) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchNeuroRecurrent.Visibility = allowed.Contains(NetworkArchitectureType.NeuromorphicRecurrent) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchNeuroReservoir.Visibility = allowed.Contains(NetworkArchitectureType.NeuromorphicReservoir) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchStdMlp.Visibility = allowed.Contains(NetworkArchitectureType.StandardMlp) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchResNet.Visibility = allowed.Contains(NetworkArchitectureType.ResNetTabular) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchNowral.Visibility = allowed.Contains(NetworkArchitectureType.Nowral) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchNewNow.Visibility = allowed.Contains(NetworkArchitectureType.NewNow) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchLstm.Visibility = allowed.Contains(NetworkArchitectureType.Lstm) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchLibQuid.Visibility = allowed.Contains(NetworkArchitectureType.LibQuid) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchFastTree.Visibility = allowed.Contains(NetworkArchitectureType.FastTree) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchFastForest.Visibility = allowed.Contains(NetworkArchitectureType.FastForest) ? Visibility.Visible : Visibility.Collapsed;
+
+        UpdateSessionProtocolUI();
+        UpdateAblationVisibility();
+        LoadStandardDatasetsIntoComboBox();
+
+        // Restore this session's isolated results & charts
+        var state = ActiveSession;
+        _benchmarkResults.Clear();
+        foreach (var item in state.DisplayResults)
+            _benchmarkResults.Add(item);
+        _lastAggregatedResults = state.AggregatedResults.ToList();
+        _learningCurvePoints = state.LearningCurvePoints.ToList();
+
+        BenchDataGrid.Items.Refresh();
+        BenchChart.SetResults(_benchmarkResults);
+        if (state.IsScalabilityChart)
+        {
+            LearningCurveChart.SetAxisTitles(
+                _isEnglish ? "Dataset Size (samples)" : "Tamaño del Dataset (muestras)",
+                _isEnglish ? "Training Time (ms)" : "Tiempo de Entrenamiento (ms)",
+                useLogY: false);
+        }
+        else
+        {
+            LearningCurveChart.SetAxisTitles(null, null, useLogY: true);
+        }
+        LearningCurveChart.SetPoints(_learningCurvePoints);
+        ParetoChart.SetPoints(state.ParetoPoints);
+
+        if (state.RawInputs != null && state.RawTargets != null)
+        {
+            _trainerEngine.SetData(state.RawInputs, state.RawTargets, normalize: true);
+        }
+        UpdateDatasetLabels();
+    }
+
+    private void UpdateSessionProtocolUI()
+    {
+        if (LblSessionProtocolBadge == null || ChkBenchTrainTestSplit == null) return;
+        bool en = _isEnglish;
+        LblSessionProtocolBadge.Text = _activeSessionType switch
+        {
+            BenchmarkSessionType.TemporalSequential => en
+                ? "Protocol: Chronological 80/20 Split • Preserves Time Order • Shared Seeds"
+                : "Protocolo: División Cronológica 80/20 • Preserva Orden Temporal • Mismas Semillas",
+            BenchmarkSessionType.TabularEnsembles => en
+                ? "Protocol: Random 80/20 Split • SNN vs GBDT/RF • MSE & Latency Focus"
+                : "Protocolo: División Aleatoria 80/20 • SNN vs GBDT/RF • Foco MSE y Latencia",
+            _ => en
+                ? "Protocol: Random 80/20 Split • Unified Mini-Batch • Shared Seeds"
+                : "Protocolo: División Aleatoria 80/20 • Mini-Batch Unificado • Mismas Semillas"
+        };
+
+        ChkBenchTrainTestSplit.Content = _activeSessionType == BenchmarkSessionType.TemporalSequential
+            ? (en ? "80/20 Chronological Split (Temporal Order)" : "División Cronológica 80/20 (Orden Temporal)")
+            : (en ? "80/20 Train/Test Split (Generalization)" : "División 80/20 Train/Test (Generalización)");
+    }
+
+    private void LoadStandardDatasetsIntoComboBox()
+    {
+        try
+        {
+            var categories = BenchmarkSessionState.GetDatasetCategoriesForSession(_activeSessionType);
+            var datasets = DatasetLoader.ListStandard(categories).ToList();
+            CmbBenchStandardDataset.ItemsSource = datasets;
+            CmbBenchStandardDataset.DisplayMemberPath = "DisplayName";
+            CmbBenchStandardDataset.SelectedIndex = -1;
+        }
+        catch (Exception ex)
+        {
+            BenchmarkLog($"Warning: Could not load standard datasets: {ex.Message}");
+        }
+    }
+
+    private void CmbBenchStandardDataset_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (CmbBenchStandardDataset.SelectedItem is not DatasetInfo info) return;
+
+        // Update topology to match dataset
+        var layers = info.SuggestedTopology.Split('-').Select(int.Parse).ToArray();
+        _networkSettings.Structure = info.SuggestedTopology;
+        DesignerCanvas.UpdateStructure(layers.ToList());
+
+        // Load the dataset into trainer and active session
+        try
+        {
+            var (inputs, targets) = DatasetLoader.LoadData(info, info.InputDim, info.OutputDim);
+            _trainerEngine.SetData(inputs, targets, normalize: true);
+            ActiveSession.RawInputs = inputs;
+            ActiveSession.RawTargets = targets;
+            ActiveSession.ActiveDatasetName = info.DisplayName;
+
+            BenchmarkLog($"Loaded standard dataset: {info.DisplayName} ({info.Samples} samples, {info.InputDim}→{info.OutputDim})");
+            BenchmarkLog($"Suggested topology: {info.SuggestedTopology}, Target MSE: {info.TargetMse}, Max Epochs: {info.MaxEpochs}");
+
+            // Auto-fill benchmark parameters from dataset metadata
+            TxtBenchTargetError.Text = info.TargetMse.ToString("F6", System.Globalization.CultureInfo.InvariantCulture);
+            TxtBenchEpochs.Text = info.MaxEpochs.ToString();
+
+            UpdateTrainerStatusUI();
+            UpdateDatasetLabels();
+        }
+        catch (Exception ex)
+        {
+            BenchmarkLog($"Error loading dataset: {ex.Message}");
+        }
     }
 
     protected override void OnClosed(EventArgs e)
@@ -180,14 +341,21 @@ public partial class MainWindow : Window
         ColBenchInference.Header = en ? "Infer (µs/sample)" : "Inferencia (µs/muestra)";
         ColBenchOps.Header = en ? "Ops / Spikes" : "Ops / Espigas";
         ColBenchResult.Header = en ? "Result" : "Resultado";
-        ChkBenchTrainTestSplit.Content = en ? "80/20 Train/Test Split (Generalization)" : "División 80/20 Train/Test (Generalización)";
+        LblBenchSessionTitle.Text = en ? "COMPARATOR SESSION:" : "SESIÓN COMPARADOR:";
+        RadSessionFeedforward.Content = en ? "⚡ Feedforward Neural" : "⚡ Feedforward Neuronal";
+        RadSessionTemporal.Content = en ? "⏱ Temporal / Sequential" : "⏱ Temporal / Secuencial";
+        RadSessionTrees.Content = en ? "🌲 Tabular vs Trees" : "🌲 Tabular vs Árboles";
+        UpdateSessionProtocolUI();
 
         LblBenchConfigTitle.Text = en ? "BENCHMARK SETUP" : "CONFIGURAR COMPARATIVA";
         LblBenchArchsTitle.Text = en ? "ARCHITECTURES TO EVALUATE" : "ARQUITECTURAS A EVALUAR";
         ChkBenchNowral.Content = en ? "Nowral (Static)" : "Nowral (Estática)";
         ChkBenchLibQuid.Content = en ? "LibQuid (Liquid)" : "LibQuid (Líquida)";
         ChkBenchNewNow.Content = en ? "NewNow (Dynamic)" : "NewNow (Dinámica)";
-        ChkBenchNeuro.Content = "103KNN Neuromorphic";
+        ChkBenchNeuro.Content = "103KNN Neuromorphic (Feedforward)";
+        ChkBenchNeuroRecurrent.Content = "103KNN Neuromorphic (Recurrent)";
+        ChkBenchNeuroReservoir.Content = "103KNN Neuromorphic (Reservoir LSM)";
+        ChkAblationStrictSpiking.Content = en ? "Strict Spiking Mode (LIF-only)" : "Modo Spiking Estricto (solo LIF)";
 
         LblBenchDatasetTitle.Text = en ? "COMMON DATASET & TOPOLOGY" : "DATASET Y TOPOLOGÍA COMÚN";
         BtnBenchLoadCsv.Content = en ? "Load CSV" : "Cargar CSV";
@@ -207,6 +375,8 @@ public partial class MainWindow : Window
         TrainerCanvas.SetLanguage(en);
         LossChart.SetLanguage(en);
         BenchChart.SetLanguage(en);
+        LearningCurveChart.SetLanguage(en);
+        ParetoChart.SetLanguage(en);
     }
 
     // --- Cambio de Tema Claro / Oscuro ---
@@ -256,6 +426,8 @@ public partial class MainWindow : Window
         TrainerCanvas.SetDarkTheme(isDark);
         LossChart.SetDarkTheme(isDark);
         BenchChart.SetDarkTheme(isDark);
+        LearningCurveChart.SetDarkTheme(isDark);
+        ParetoChart.SetDarkTheme(isDark);
     }
 
     private NetworkArchitectureType SelectedArchitecture => CmbArchitecture.SelectedIndex switch
@@ -281,6 +453,8 @@ public partial class MainWindow : Window
         NetworkArchitectureType.StandardMlp => "Standard MLP (PyTorch)",
         NetworkArchitectureType.ResNetTabular => "ResNet-Tabular",
         NetworkArchitectureType.Lstm => "LSTM (Recurrent)",
+        NetworkArchitectureType.NeuromorphicRecurrent => "103KNN Neuro (Recurrent)",
+        NetworkArchitectureType.NeuromorphicReservoir => "103KNN Neuro (Reservoir)",
         _ => "103KNN Neuromorphic"
     };
 
@@ -577,8 +751,35 @@ public partial class MainWindow : Window
         int outDim = DesignerCanvas.Maps[^1].TargetSize;
         var (inputs, targets) = ModelTrainerEngine.GenerateSyntheticDataset(inDim, outDim, sampleCount: 240);
         _trainerEngine.SetData(inputs, targets);
+        ActiveSession.RawInputs = inputs;
+        ActiveSession.RawTargets = targets;
+        ActiveSession.ActiveDatasetName = "Synthetic (240)";
         UpdateTrainerStatusUI();
         UpdateDatasetLabels();
+    }
+
+    private List<NetworkArchitectureType> GetSelectedArchitecturesForActiveSession()
+    {
+        var allowed = new HashSet<NetworkArchitectureType>(BenchmarkSessionState.GetArchitecturesForSession(_activeSessionType));
+        var selected = new List<NetworkArchitectureType>();
+        void TryAdd(CheckBox chk, NetworkArchitectureType arch)
+        {
+            if (allowed.Contains(arch) && chk.IsChecked == true)
+                selected.Add(arch);
+        }
+
+        TryAdd(ChkBenchNeuro, NetworkArchitectureType.Neuromorphic);
+        TryAdd(ChkBenchNeuroRecurrent, NetworkArchitectureType.NeuromorphicRecurrent);
+        TryAdd(ChkBenchNeuroReservoir, NetworkArchitectureType.NeuromorphicReservoir);
+        TryAdd(ChkBenchStdMlp, NetworkArchitectureType.StandardMlp);
+        TryAdd(ChkBenchResNet, NetworkArchitectureType.ResNetTabular);
+        TryAdd(ChkBenchNowral, NetworkArchitectureType.Nowral);
+        TryAdd(ChkBenchNewNow, NetworkArchitectureType.NewNow);
+        TryAdd(ChkBenchLstm, NetworkArchitectureType.Lstm);
+        TryAdd(ChkBenchLibQuid, NetworkArchitectureType.LibQuid);
+        TryAdd(ChkBenchFastTree, NetworkArchitectureType.FastTree);
+        TryAdd(ChkBenchFastForest, NetworkArchitectureType.FastForest);
+        return selected;
     }
 
     private async void BtnRunBenchmark_Click(object sender, RoutedEventArgs e)
@@ -599,20 +800,11 @@ public partial class MainWindow : Window
             BtnBenchSynthetic_Click(this, new RoutedEventArgs());
         }
 
-        var selectedArchs = new List<NetworkArchitectureType>();
-        if (ChkBenchNowral.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.Nowral);
-        if (ChkBenchLibQuid.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.LibQuid);
-        if (ChkBenchNewNow.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.NewNow);
-        if (ChkBenchNeuro.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.Neuromorphic);
-        if (ChkBenchFastTree.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.FastTree);
-        if (ChkBenchFastForest.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.FastForest);
-        if (ChkBenchStdMlp.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.StandardMlp);
-        if (ChkBenchResNet.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.ResNetTabular);
-        if (ChkBenchLstm.IsChecked == true) selectedArchs.Add(NetworkArchitectureType.Lstm);
+        var selectedArchs = GetSelectedArchitecturesForActiveSession();
 
         if (selectedArchs.Count == 0)
         {
-            MessageBox.Show(_isEnglish ? "Select at least one architecture." : "Selecciona al menos una arquitectura.", "Info", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(_isEnglish ? "Select at least one architecture in the current session." : "Selecciona al menos una arquitectura en la sesión actual.", "Info", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -625,29 +817,41 @@ public partial class MainWindow : Window
         var maps = DesignerCanvas.Maps;
         var activation = CreateSelectedActivation();
 
-        bool useSplit = ChkBenchTrainTestSplit.IsChecked == true && rawInputs.Length >= 10;
-        float[][] trainInputs = rawInputs;
-        float[][] trainTargets = rawTargets;
-        float[][] evalInputs = rawInputs;
-        float[][] evalTargets = rawTargets;
+        // Benchmark configuration from UI
+        int numRuns = int.TryParse(TxtBenchNumRuns.Text, out int nr) ? Math.Max(1, nr) : 5;
+        int warmupRuns = int.TryParse(TxtBenchWarmupRuns.Text, out int wr) ? Math.Max(0, wr) : 3;
+        var seeds = TxtBenchSeeds.Text.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => int.TryParse(s.Trim(), out int seed) ? seed : 42)
+            .ToArray();
+        if (seeds.Length == 0) seeds = new[] { 42, 123, 456, 789, 101112 };
 
-        if (useSplit)
+        var benchConfig = new BenchmarkConfig
         {
-            var splitRng = new Random(103);
-            int[] perm = Enumerable.Range(0, rawInputs.Length).OrderBy(_ => splitRng.Next()).ToArray();
-            int trainCount = Math.Max(5, (int)(rawInputs.Length * 0.8));
-            trainInputs = perm.Take(trainCount).Select(idx => rawInputs[idx]).ToArray();
-            trainTargets = perm.Take(trainCount).Select(idx => rawTargets[idx]).ToArray();
-            evalInputs = perm.Skip(trainCount).Select(idx => rawInputs[idx]).ToArray();
-            evalTargets = perm.Skip(trainCount).Select(idx => rawTargets[idx]).ToArray();
-        }
+            SessionType = _activeSessionType,
+            NumRuns = numRuns,
+            WarmupRuns = warmupRuns,
+            Seeds = seeds,
+            UseTrainTestSplit = ChkBenchTrainTestSplit.IsChecked == true && rawInputs.Length >= 10,
+            ChronologicalSplit = _activeSessionType == BenchmarkSessionType.TemporalSequential,
+            TestSplitRatio = 0.2,
+            MatchMode = ChkBenchMatchParams.IsChecked == true
+                ? CmbBenchMatchMode.SelectedIndex switch
+                {
+                    1 => ParamsMatchMode.Params,
+                    2 => ParamsMatchMode.Flops,
+                    _ => ParamsMatchMode.None
+                }
+                : ParamsMatchMode.None
+        };
 
-        _benchmarkResults.Clear();
-        BenchChart.SetResults(_benchmarkResults);
         _benchCts = new CancellationTokenSource();
-
         BtnRunBenchmark.IsEnabled = false;
         BtnStopBenchmark.IsEnabled = true;
+
+        _learningCurvePoints.Clear();
+        ActiveSession.IsScalabilityChart = false;
+
+        var aggregatedResults = new List<BenchmarkResultAggregated>();
 
         try
         {
@@ -655,65 +859,113 @@ public partial class MainWindow : Window
             {
                 if (_benchCts.Token.IsCancellationRequested) break;
 
-                var item = new BenchmarkResultItem
-                {
-                    Architecture = FormatArchName(arch),
-                    Status = _isEnglish ? "Training..." : "Entrenando..."
-                };
-                _benchmarkResults.Add(item);
+                var archName = FormatArchName(arch);
+                var rawRuns = new List<BenchmarkResultItem>();
+                var effectiveMaps = ModelTrainerEngine.AdjustMapsForMatchMode(arch, maps, benchConfig.MatchMode);
+                bool isNeuroFamily = arch == NetworkArchitectureType.Neuromorphic
+                    || arch == NetworkArchitectureType.NeuromorphicRecurrent
+                    || arch == NetworkArchitectureType.NeuromorphicReservoir;
 
-                using var benchEngine = new ModelTrainerEngine();
-                benchEngine.Initialize(arch, maps, activation, _trainingSettings);
-                benchEngine.SetData(trainInputs, trainTargets, normalize: true);
+                BenchmarkLog($"[{_activeSessionType}] {(_isEnglish ? "Starting" : "Iniciando")} {archName} - {benchConfig.NumRuns} runs...");
 
-                using var cancelReg = _benchCts.Token.Register(() => benchEngine.Stop());
-                benchEngine.OnProgressUpdated += () =>
+                for (int runIdx = 0; runIdx < benchConfig.NumRuns; runIdx++)
                 {
-                    if (!benchEngine.IsTraining) return;
-                    long ep = benchEngine.CurrentEpoch;
-                    if (ep != 1 && ep % 20 != 0 && ep < maxEpochs) return;
-                    Dispatcher.BeginInvoke(() =>
+                    if (_benchCts.Token.IsCancellationRequested) break;
+
+                    int seed = benchConfig.Seeds[runIdx % benchConfig.Seeds.Length];
+                    var runRng = new Random(seed);
+
+                    // Prepare train/eval split for this run (chronological for Temporal, seeded random otherwise)
+                    float[][] trainInputs = rawInputs;
+                    float[][] trainTargets = rawTargets;
+                    float[][] evalInputs = rawInputs;
+                    float[][] evalTargets = rawTargets;
+
+                    if (benchConfig.UseTrainTestSplit)
                     {
-                        if (!benchEngine.IsTraining) return;
-                        item.EpochsRun = benchEngine.CurrentEpoch;
-                        item.FinalMse = benchEngine.CurrentMSE;
-                        item.Status = _isEnglish
-                            ? $"Training ({benchEngine.CurrentEpoch}/{maxEpochs})..."
-                            : $"Entrenando ({benchEngine.CurrentEpoch}/{maxEpochs})...";
-                        BenchDataGrid.Items.Refresh();
-                    });
-                };
+                        int trainCount = Math.Max(5, (int)(rawInputs.Length * (1.0 - benchConfig.TestSplitRatio)));
+                        if (benchConfig.ChronologicalSplit)
+                        {
+                            trainInputs = rawInputs.Take(trainCount).ToArray();
+                            trainTargets = rawTargets.Take(trainCount).ToArray();
+                            evalInputs = rawInputs.Skip(trainCount).ToArray();
+                            evalTargets = rawTargets.Skip(trainCount).ToArray();
+                        }
+                        else
+                        {
+                            int[] perm = Enumerable.Range(0, rawInputs.Length).OrderBy(_ => runRng.Next()).ToArray();
+                            trainInputs = perm.Take(trainCount).Select(idx => rawInputs[idx]).ToArray();
+                            trainTargets = perm.Take(trainCount).Select(idx => rawTargets[idx]).ToArray();
+                            evalInputs = perm.Skip(trainCount).Select(idx => rawInputs[idx]).ToArray();
+                            evalTargets = perm.Skip(trainCount).Select(idx => rawTargets[idx]).ToArray();
+                        }
+                    }
 
-                var sw = Stopwatch.StartNew();
-                await benchEngine.StartTrainingAsync(targetMse, maxEpochs);
-                sw.Stop();
+                    using var benchEngine = new ModelTrainerEngine();
+                    var ablation = isNeuroFamily
+                        ? new NeuroAblationConfig
+                        {
+                            UseStdp = ChkAblationStdp.IsChecked == true,
+                            UseLateralInhibition = ChkAblationLateralInhibition.IsChecked == true,
+                            UseStrictSpiking = ChkAblationStrictSpiking.IsChecked == true,
+                            UseThresholdAdaptation = ChkAblationThresholdAdapt.IsChecked == true
+                        }
+                        : null;
+                    benchEngine.Initialize(arch, effectiveMaps, activation, _trainingSettings, ablation, seed: seed);
+                    benchEngine.SetData(trainInputs, trainTargets, normalize: true);
 
-                if (_benchCts.Token.IsCancellationRequested)
-                {
-                    item.EpochsRun = benchEngine.CurrentEpoch;
-                    item.FinalMse = benchEngine.CurrentMSE;
-                    item.TotalMs = sw.Elapsed.TotalMilliseconds;
-                    item.Status = _isEnglish ? "Stopped" : "Detenido";
-                    BenchDataGrid.Items.Refresh();
-                    break;
-                }
+                    // Subscribe to learning curve events
+                    var runLearningCurve = new List<LearningCurvePoint>();
+                    benchEngine.OnEpochCompleted += (epoch, mse) =>
+                    {
+                        runLearningCurve.Add(new LearningCurvePoint
+                        {
+                            Epoch = epoch,
+                            Mse = mse,
+                            Architecture = archName,
+                            RunIndex = runIdx
+                        });
+                    };
 
-                float testMse = float.NaN;
-                double inferNormUs = 0;
-                double inferPureUs = 0;
-                long lifSum = 0;
-                long evSum = 0;
-                long synSum = 0;
-                int pureCount = 0;
+                    using var cancelReg = _benchCts.Token.Register(() => benchEngine.Stop());
 
-                await Task.Run(() =>
-                {
-                    // 1. Evaluate Test MSE outside latency timers (also acts as JIT/Torch warmup)
-                    testMse = benchEngine.EvaluateNormalizedMse(evalInputs, evalTargets);
+                    var sw = Stopwatch.StartNew();
+                    await benchEngine.StartTrainingAsync(targetMse, maxEpochs);
+                    sw.Stop();
 
-                    // 2. End-to-end single-sample inference (includes Min/Max normalization + denormalization)
-                    int evalCount = 0;
+                    if (_benchCts.Token.IsCancellationRequested) break;
+
+                    // Warmup runs (discard)
+                    benchEngine.ResetTemporalState();
+                    for (int w = 0; w < benchConfig.WarmupRuns; w++)
+                    {
+                        for (int i = 0; i < Math.Min(10, evalInputs.Length); i++)
+                        {
+                            benchEngine.Predict(evalInputs[i]);
+                        }
+                    }
+
+                    // Measure test MSE (clean temporal state inside EvaluateNormalizedMse)
+                    float testMse = benchEngine.EvaluateNormalizedMse(evalInputs, evalTargets);
+
+                    // Measure inference latency
+                    double inferNormUs = 0;
+                    double inferPureUs = 0;
+                    long lifSum = 0, evSum = 0, synSum = 0;
+                    int pureCount = 0;
+
+                    var normEval = new float[evalInputs.Length][];
+                    for (int i = 0; i < evalInputs.Length; i++)
+                        normEval[i] = benchEngine.NormalizeInput(evalInputs[i]);
+
+                    // End-to-end inference (prime windowed models outside timer so every measured sample succeeds)
+                    benchEngine.ResetTemporalState();
+                    if ((arch == NetworkArchitectureType.LibQuid || arch == NetworkArchitectureType.Lstm) && evalInputs.Length >= 4)
+                    {
+                        for (int p = 0; p < 4; p++) benchEngine.Predict(evalInputs[p]);
+                    }
                     var infSw = Stopwatch.StartNew();
+                    int evalCount = 0;
                     for (int i = 0; i < evalInputs.Length; i++)
                     {
                         var pred = benchEngine.Predict(evalInputs[i]);
@@ -722,11 +974,12 @@ public partial class MainWindow : Window
                     infSw.Stop();
                     inferNormUs = evalCount > 0 ? infSw.Elapsed.TotalMicroseconds / evalCount : 0;
 
-                    // 3. Pure single-sample inference (pre-normalized inputs, no scaling overhead)
-                    var normEval = new float[evalInputs.Length][];
-                    for (int i = 0; i < evalInputs.Length; i++)
-                        normEval[i] = benchEngine.NormalizeInput(evalInputs[i]);
-
+                    // Pure inference (pre-normalized)
+                    benchEngine.ResetTemporalState();
+                    if ((arch == NetworkArchitectureType.LibQuid || arch == NetworkArchitectureType.Lstm) && normEval.Length >= 4)
+                    {
+                        for (int p = 0; p < 4; p++) benchEngine.PredictNormalized(normEval[p]);
+                    }
                     var pureSw = Stopwatch.StartNew();
                     for (int i = 0; i < normEval.Length; i++)
                     {
@@ -743,44 +996,64 @@ public partial class MainWindow : Window
                     }
                     pureSw.Stop();
                     inferPureUs = pureCount > 0 ? pureSw.Elapsed.TotalMicroseconds / pureCount : 0;
+
+                    var runItem = new BenchmarkResultItem
+                    {
+                        Architecture = archName,
+                        FinalMse = benchEngine.CurrentMSE,
+                        TestMse = float.IsNaN(testMse) ? null : testMse,
+                        EpochsRun = benchEngine.CurrentEpoch,
+                        TotalMs = sw.Elapsed.TotalMilliseconds,
+                        MsPerEpoch = benchEngine.CurrentEpoch > 0 ? sw.Elapsed.TotalMilliseconds / benchEngine.CurrentEpoch : sw.Elapsed.TotalMilliseconds,
+                        InferenceUsPerSample = inferNormUs,
+                        PureInferenceUsPerSample = inferPureUs,
+                        IsNeuromorphic = arch == NetworkArchitectureType.Neuromorphic,
+                        LifFiredCount = pureCount > 0 ? lifSum / pureCount : 0,
+                        PropagatedEventCount = pureCount > 0 ? evSum / pureCount : 0,
+                        SynapticOpsCount = pureCount > 0 ? synSum / pureCount : 0,
+                        PeakWorkingSetMB = benchEngine.PeakWorkingSetMB,
+                        PeakManagedMB = benchEngine.PeakManagedMemoryMB,
+                        OpsOrSpikes = benchEngine.LastOpsOrSpikes,
+                        Status = benchEngine.CurrentMSE <= targetMse
+                            ? (_isEnglish ? "Target reached" : "Objetivo alcanzado")
+                            : (_isEnglish ? "Completed" : "Completado")
+                    };
+
+                    rawRuns.Add(runItem);
+
+                    // Store learning curve points for this run
+                    _learningCurvePoints.AddRange(runLearningCurve);
+
+                    // Update UI with progress
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        BenchmarkLog($"  {(_isEnglish ? "Run" : "Ejecución")} {runIdx + 1}/{benchConfig.NumRuns} (seed={seed}) - MSE: {benchEngine.CurrentMSE:F6}, TestMSE: {(float.IsNaN(testMse) ? "N/A" : testMse.ToString("F6"))}, Epochs: {benchEngine.CurrentEpoch}, Time: {sw.Elapsed.TotalMilliseconds:F0}ms");
+                    });
+                }
+
+                if (rawRuns.Count == 0) continue;
+
+                // Aggregate statistics
+                var agg = AggregateResults(archName, rawRuns, arch == NetworkArchitectureType.Neuromorphic);
+                aggregatedResults.Add(agg);
+
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    BenchmarkLog($"{(_isEnglish ? "Completed" : "Completado")} {archName}: MSE={agg.MeanTrainMseDisplay}, TestMSE={agg.MeanTestMseDisplay}, Time={agg.MeanTotalMsDisplay}");
                 });
-
-                item.FinalMse = benchEngine.CurrentMSE;
-                item.TestMse = float.IsNaN(testMse) ? null : testMse;
-                item.EpochsRun = benchEngine.CurrentEpoch;
-                item.TotalMs = sw.Elapsed.TotalMilliseconds;
-                item.MsPerEpoch = item.EpochsRun > 0 ? item.TotalMs / item.EpochsRun : item.TotalMs;
-                item.InferenceUsPerSample = inferNormUs;
-                item.PureInferenceUsPerSample = inferPureUs;
-                item.IsNeuromorphic = arch == NetworkArchitectureType.Neuromorphic;
-                if (item.IsNeuromorphic && pureCount > 0)
-                {
-                    item.LifFiredCount = lifSum / pureCount;
-                    item.PropagatedEventCount = evSum / pureCount;
-                    item.SynapticOpsCount = synSum / pureCount;
-                }
-                item.OpsOrSpikes = benchEngine.LastOpsOrSpikes;
-                item.Status = item.FinalMse <= targetMse
-                    ? (_isEnglish ? "Target reached" : "Objetivo alcanzado")
-                    : (_isEnglish ? "Completed" : "Completado");
-
-                BenchDataGrid.Items.Refresh();
-                BenchChart.SetResults(_benchmarkResults);
             }
 
-            if (_benchmarkResults.Count > 1)
+            // Save & display learning curves for active session
+            ActiveSession.LearningCurvePoints.Clear();
+            ActiveSession.LearningCurvePoints.AddRange(_learningCurvePoints);
+            _ = Dispatcher.BeginInvoke(() =>
             {
-                var bestMse = _benchmarkResults.OrderBy(r => r.TestMse ?? r.FinalMse).First();
-                var fastest = _benchmarkResults.OrderBy(r => r.TotalMs).First();
-                foreach (var r in _benchmarkResults)
-                {
-                    var tags = new List<string>();
-                    if (r == bestMse) tags.Add(_isEnglish ? "Lowest MSE" : "Menor MSE");
-                    if (r == fastest) tags.Add(_isEnglish ? "Fastest" : "Más rápido");
-                    if (tags.Count > 0) r.Status = string.Join(" + ", tags);
-                }
-                BenchDataGrid.Items.Refresh();
-            }
+                LearningCurveChart.SetAxisTitles(null, null, useLogY: true);
+                LearningCurveChart.SetPoints(_learningCurvePoints);
+            });
+
+            // Display & persist aggregated results in active session
+            DisplayAggregatedResults(aggregatedResults);
         }
         finally
         {
@@ -789,11 +1062,244 @@ public partial class MainWindow : Window
         }
     }
 
+    private BenchmarkResultAggregated AggregateResults(string archName, List<BenchmarkResultItem> runs, bool isNeuromorphic)
+    {
+        double Mean(IEnumerable<double> v) => v.DefaultIfEmpty(0).Average();
+        double Std(IEnumerable<double> v)
+        {
+            var arr = v.ToArray();
+            if (arr.Length <= 1) return 0;
+            double m = arr.Average();
+            return Math.Sqrt(arr.Sum(x => (x - m) * (x - m)) / (arr.Length - 1));
+        }
+
+        return new BenchmarkResultAggregated
+        {
+            Architecture = archName,
+            MeanTrainMse = Mean(runs.Select(r => (double)r.FinalMse)),
+            StdTrainMse = Std(runs.Select(r => (double)r.FinalMse)),
+            MeanTestMse = Mean(runs.Select(r => (double)(r.TestMse ?? r.FinalMse))),
+            StdTestMse = Std(runs.Select(r => (double)(r.TestMse ?? r.FinalMse))),
+            MeanEpochs = Mean(runs.Select(r => (double)r.EpochsRun)),
+            StdEpochs = Std(runs.Select(r => (double)r.EpochsRun)),
+            MeanTotalMs = Mean(runs.Select(r => r.TotalMs)),
+            StdTotalMs = Std(runs.Select(r => r.TotalMs)),
+            MeanInferenceUs = Mean(runs.Select(r => r.InferenceUsPerSample)),
+            StdInferenceUs = Std(runs.Select(r => r.InferenceUsPerSample)),
+            MeanPureInferenceUs = Mean(runs.Select(r => r.PureInferenceUsPerSample)),
+            StdPureInferenceUs = Std(runs.Select(r => r.PureInferenceUsPerSample)),
+            OpsOrSpikes = (long)Mean(runs.Select(r => (double)r.OpsOrSpikes)),
+            MeanLifFired = (long)Mean(runs.Select(r => (double)r.LifFiredCount)),
+            MeanPropagatedEvents = (long)Mean(runs.Select(r => (double)r.PropagatedEventCount)),
+            MeanSynapticOps = (long)Mean(runs.Select(r => (double)r.SynapticOpsCount)),
+            MeanPeakWorkingSetMB = (long)Mean(runs.Select(r => (double)r.PeakWorkingSetMB)),
+            MeanPeakManagedMB = (long)Mean(runs.Select(r => (double)r.PeakManagedMB)),
+            RawRuns = runs,
+            IsNeuromorphic = isNeuromorphic,
+            Status = runs.First().Status
+        };
+    }
+
+    private void DisplayAggregatedResults(List<BenchmarkResultAggregated> results)
+    {
+        // Convert to BenchmarkResultItem for existing UI (DataGrid + Chart)
+        var displayItems = results.Select(agg => new BenchmarkResultItem
+        {
+            Architecture = agg.Architecture,
+            FinalMse = (float)agg.MeanTrainMse,
+            TestMse = (float)agg.MeanTestMse,
+            EpochsRun = (long)agg.MeanEpochs,
+            TotalMs = agg.MeanTotalMs,
+            MsPerEpoch = agg.MeanEpochs > 0 ? agg.MeanTotalMs / agg.MeanEpochs : agg.MeanTotalMs,
+            InferenceUsPerSample = agg.MeanInferenceUs,
+            PureInferenceUsPerSample = agg.MeanPureInferenceUs,
+            IsNeuromorphic = agg.IsNeuromorphic,
+            LifFiredCount = agg.MeanLifFired,
+            PropagatedEventCount = agg.MeanPropagatedEvents,
+            SynapticOpsCount = agg.MeanSynapticOps,
+            PeakWorkingSetMB = agg.MeanPeakWorkingSetMB,
+            PeakManagedMB = agg.MeanPeakManagedMB,
+            OpsOrSpikes = agg.OpsOrSpikes,
+            Status = agg.Status
+        }).ToList();
+
+        _benchmarkResults.Clear();
+        foreach (var item in displayItems)
+            _benchmarkResults.Add(item);
+
+        BenchDataGrid.Items.Refresh();
+        BenchChart.SetResults(_benchmarkResults);
+
+        // Populate Pareto chart
+        var paretoPoints = results.Select(agg => new ParetoPoint
+        {
+            Architecture = agg.Architecture,
+            TestMse = agg.MeanTestMse,
+            InferenceUs = agg.MeanInferenceUs,
+            OpsOrSpikes = agg.OpsOrSpikes,
+            IsNeuromorphic = agg.IsNeuromorphic
+        }).ToList();
+        ParetoChart.SetPoints(paretoPoints);
+
+        // Tag best performers
+        if (displayItems.Count > 1)
+        {
+            var bestMse = displayItems.OrderBy(r => r.TestMse ?? r.FinalMse).First();
+            var fastest = displayItems.OrderBy(r => r.TotalMs).First();
+            foreach (var r in displayItems)
+            {
+                var tags = new List<string>();
+                if (r == bestMse) tags.Add(_isEnglish ? "Lowest MSE" : "Menor MSE");
+                if (r == fastest) tags.Add(_isEnglish ? "Fastest" : "Más rápido");
+                if (tags.Count > 0) r.Status = string.Join(" + ", tags);
+            }
+            BenchDataGrid.Items.Refresh();
+        }
+
+        // Store aggregated results in active session for isolation & export
+        _lastAggregatedResults = results;
+        ActiveSession.DisplayResults.Clear();
+        ActiveSession.DisplayResults.AddRange(displayItems);
+        ActiveSession.AggregatedResults.Clear();
+        ActiveSession.AggregatedResults.AddRange(results);
+        ActiveSession.ParetoPoints.Clear();
+        ActiveSession.ParetoPoints.AddRange(paretoPoints);
+    }
+
+    private List<BenchmarkResultAggregated> _lastAggregatedResults = new();
+
     private void BtnStopBenchmark_Click(object sender, RoutedEventArgs e) => _benchCts?.Cancel();
+
+    private async void BtnScalabilitySweep_Click(object sender, RoutedEventArgs e)
+    {
+        if (DesignerCanvas.Maps.Count == 0)
+        {
+            MessageBox.Show(_isEnglish ? "Define the network structure first." : "Define la estructura de red primero.", "Info", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (_trainerEngine.RawInputs == null || _trainerEngine.RawTargets == null)
+        {
+            BtnBenchSynthetic_Click(this, new RoutedEventArgs());
+        }
+
+        var selectedArchs = GetSelectedArchitecturesForActiveSession();
+
+        if (selectedArchs.Count == 0)
+        {
+            MessageBox.Show(_isEnglish ? "Select at least one architecture in the current session." : "Selecciona al menos una arquitectura en la sesión actual.", "Info", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        SyncSettingsFromUI();
+        long maxEpochs = long.TryParse(TxtBenchEpochs.Text, out long ep) ? Math.Max(1, ep) : 40;
+        float targetMse = float.TryParse(TxtBenchTargetError.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out float tm) ? tm : 0.0001f;
+
+        var rawInputs = _trainerEngine.RawInputs!;
+        var rawTargets = _trainerEngine.RawTargets!;
+        var maps = DesignerCanvas.Maps;
+        var activation = CreateSelectedActivation();
+
+        // Scalability sweep: test with increasing dataset sizes
+        var datasetSizes = new[] { 100, 200, 500, 1000, 2000, 5000 };
+        var sweepResults = new Dictionary<string, List<(int Size, double TimeMs, double Mse)>>();
+
+        _benchCts = new CancellationTokenSource();
+        BtnRunBenchmark.IsEnabled = false;
+        BtnScalabilitySweep.IsEnabled = false;
+        BtnStopBenchmark.IsEnabled = true;
+
+        try
+        {
+            foreach (var arch in selectedArchs)
+            {
+                if (_benchCts.Token.IsCancellationRequested) break;
+
+                var archName = FormatArchName(arch);
+                var archResults = new List<(int Size, double TimeMs, double Mse)>();
+                sweepResults[archName] = archResults;
+
+                BenchmarkLog($"{(_isEnglish ? "Scalability Sweep" : "Barrido Escalabilidad")} {archName}...");
+
+                foreach (var size in datasetSizes)
+                {
+                    if (_benchCts.Token.IsCancellationRequested) break;
+                    if (size > rawInputs.Length) continue;
+
+                    // Subsample dataset (chronological prefix for Temporal, seeded random otherwise)
+                    float[][] subInputs;
+                    float[][] subTargets;
+                    if (_activeSessionType == BenchmarkSessionType.TemporalSequential)
+                    {
+                        subInputs = rawInputs.Take(size).ToArray();
+                        subTargets = rawTargets.Take(size).ToArray();
+                    }
+                    else
+                    {
+                        var rng = new Random(42);
+                        var indices = Enumerable.Range(0, rawInputs.Length).OrderBy(_ => rng.Next()).Take(size).ToArray();
+                        subInputs = indices.Select(i => rawInputs[i]).ToArray();
+                        subTargets = indices.Select(i => rawTargets[i]).ToArray();
+                    }
+
+                    using var benchEngine = new ModelTrainerEngine();
+                    benchEngine.Initialize(arch, maps, activation, _trainingSettings, seed: 42);
+                    benchEngine.SetData(subInputs, subTargets, normalize: true);
+
+                    using var cancelReg = _benchCts.Token.Register(() => benchEngine.Stop());
+
+                    var sw = Stopwatch.StartNew();
+                    await benchEngine.StartTrainingAsync(targetMse, maxEpochs);
+                    sw.Stop();
+
+                    if (_benchCts.Token.IsCancellationRequested) break;
+
+                    archResults.Add((size, sw.Elapsed.TotalMilliseconds, benchEngine.CurrentMSE));
+
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        BenchmarkLog($"  {archName} @ {size} samples: {sw.Elapsed.TotalMilliseconds:F0}ms, MSE={benchEngine.CurrentMSE:F6}");
+                    });
+                }
+            }
+
+            // Plot scalability results on LearningCurveChart with proper axis titles & linear scale
+            var sweepPoints = new List<LearningCurvePoint>();
+            foreach (var kvp in sweepResults)
+            {
+                foreach (var r in kvp.Value)
+                {
+                    sweepPoints.Add(new LearningCurvePoint
+                    {
+                        Epoch = r.Size,  // Dataset size on X
+                        Mse = (float)r.TimeMs,  // Training time (ms) on Y
+                        Architecture = kvp.Key,
+                        RunIndex = 0
+                    });
+                }
+            }
+            ActiveSession.IsScalabilityChart = true;
+            ActiveSession.LearningCurvePoints.Clear();
+            ActiveSession.LearningCurvePoints.AddRange(sweepPoints);
+            LearningCurveChart.SetAxisTitles(
+                _isEnglish ? "Dataset Size (samples)" : "Tamaño del Dataset (muestras)",
+                _isEnglish ? "Training Time (ms)" : "Tiempo de Entrenamiento (ms)",
+                useLogY: false);
+            LearningCurveChart.SetPoints(sweepPoints);
+
+            BenchmarkLog($"{(_isEnglish ? "Scalability sweep completed" : "Barrido de escalabilidad completado")}");
+        }
+        finally
+        {
+            BtnRunBenchmark.IsEnabled = true;
+            BtnScalabilitySweep.IsEnabled = true;
+            BtnStopBenchmark.IsEnabled = false;
+        }
+    }
 
     private void BtnCopyBenchmark_Click(object sender, RoutedEventArgs e)
     {
-        if (_benchmarkResults.Count == 0)
+        if (_lastAggregatedResults.Count == 0 && _benchmarkResults.Count == 0)
         {
             MessageBox.Show(
                 _isEnglish ? "Run a benchmark first before copying the report." : "Ejecuta primero una comparativa antes de copiar el reporte.",
@@ -810,17 +1316,81 @@ public partial class MainWindow : Window
         sb.AppendLine($"- **{LblBenchTopology.Text}**");
         sb.AppendLine($"- **{LblBenchDataset.Text}**");
         sb.AppendLine($"- **Parameters:** Max Epochs = `{TxtBenchEpochs.Text}`, Target MSE = `{TxtBenchTargetError.Text}`, Learning Rate = `{TxtLearningRate.Text}`, Batch Size = `{TxtBatchSize.Text}`, 80/20 Split = `{(ChkBenchTrainTestSplit.IsChecked == true)}`");
+        sb.AppendLine($"- **Runs per architecture:** {(_lastAggregatedResults.Count > 0 ? _lastAggregatedResults[0].RawRuns.Count : 1)}");
         sb.AppendLine();
-        sb.AppendLine("| Architecture | Train MSE | Test MSE | Epochs | Total Time | ms / Epoch | Infer (Norm µs) | Pure Infer (µs) | Ops / SNN Metrics | Result |");
-        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---|---|");
 
-        foreach (var r in _benchmarkResults)
+        if (_lastAggregatedResults.Count > 0)
         {
-            sb.AppendLine($"| {r.Architecture} | {r.FinalMseDisplay} | {r.TestMseDisplay} | {r.EpochsRun} | {r.TotalMsDisplay} | {r.MsPerEpochDisplay} | {r.InferenceDisplay} | {r.PureInferenceDisplay} | {r.OpsDisplay} | {r.Status} |");
+            sb.AppendLine("| Architecture | Train MSE (mean ± std) | Test MSE (mean ± std) | Epochs (mean ± std) | Total Time (mean ± std) | Infer Norm (mean ± std) | Pure Infer (mean ± std) | Ops / SNN Metrics | Result |");
+            sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---|---|");
+
+            foreach (var agg in _lastAggregatedResults)
+            {
+                sb.AppendLine($"| {agg.Architecture} | {agg.MeanTrainMseDisplay} | {agg.MeanTestMseDisplay} | {agg.MeanEpochsDisplay} | {agg.MeanTotalMsDisplay} | {agg.MeanInferenceDisplay} | {agg.MeanPureInferenceDisplay} | {agg.OpsDisplay} | {agg.Status} |");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("## Raw Runs Detail");
+            sb.AppendLine();
+            foreach (var agg in _lastAggregatedResults)
+            {
+                sb.AppendLine($"### {agg.Architecture}");
+                sb.AppendLine("| Run | Train MSE | Test MSE | Epochs | Total Time (ms) | Infer Norm (µs) | Pure Infer (µs) |");
+                sb.AppendLine("|---:|---:|---:|---:|---:|---:|---:|");
+                for (int i = 0; i < agg.RawRuns.Count; i++)
+                {
+                    var r = agg.RawRuns[i];
+                    sb.AppendLine($"| {i + 1} | {r.FinalMse:F6} | {(r.TestMse?.ToString("F6") ?? "N/A")} | {r.EpochsRun} | {r.TotalMs:F1} | {r.InferenceUsPerSample:F1} | {r.PureInferenceUsPerSample:F1} |");
+                }
+                sb.AppendLine();
+            }
+        }
+        else
+        {
+            // Fallback to legacy single-run format
+            sb.AppendLine("| Architecture | Train MSE | Test MSE | Epochs | Total Time | ms / Epoch | Infer (Norm µs) | Pure Infer (µs) | Ops / SNN Metrics | Result |");
+            sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---|---|");
+            foreach (var r in _benchmarkResults)
+            {
+                sb.AppendLine($"| {r.Architecture} | {r.FinalMseDisplay} | {r.TestMseDisplay} | {r.EpochsRun} | {r.TotalMsDisplay} | {r.MsPerEpochDisplay} | {r.InferenceDisplay} | {r.PureInferenceDisplay} | {r.OpsDisplay} | {r.Status} |");
+            }
         }
 
         Clipboard.SetText(sb.ToString());
         BtnCopyBenchmark.Content = _isEnglish ? "✓ Copied!" : "✓ ¡Copiado!";
+    }
+
+    private void BtnExportCsv_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastAggregatedResults.Count == 0) return;
+        var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "CSV files (*.csv)|*.csv", FileName = "benchmark_results.csv" };
+        if (dlg.ShowDialog() == true)
+        {
+            File.WriteAllText(dlg.FileName, BenchmarkExporter.ToCsv(_lastAggregatedResults));
+            BenchmarkLog($"Exported CSV to {dlg.FileName}");
+        }
+    }
+
+    private void BtnExportJson_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastAggregatedResults.Count == 0) return;
+        var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "JSON files (*.json)|*.json", FileName = "benchmark_results.json" };
+        if (dlg.ShowDialog() == true)
+        {
+            File.WriteAllText(dlg.FileName, BenchmarkExporter.ToJson(_lastAggregatedResults));
+            BenchmarkLog($"Exported JSON to {dlg.FileName}");
+        }
+    }
+
+    private void BtnExportLatex_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastAggregatedResults.Count == 0) return;
+        var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "LaTeX files (*.tex)|*.tex", FileName = "benchmark_results.tex" };
+        if (dlg.ShowDialog() == true)
+        {
+            File.WriteAllText(dlg.FileName, BenchmarkExporter.ToLatex(_lastAggregatedResults));
+            BenchmarkLog($"Exported LaTeX to {dlg.FileName}");
+        }
     }
 
     private void UpdateDatasetLabels()
@@ -862,6 +1432,14 @@ public partial class MainWindow : Window
     {
         TxtTrainerLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {msg}{Environment.NewLine}");
         TxtTrainerLog.ScrollToEnd();
+    }
+
+    public event Action<string>? OnLog;
+
+    private void BenchmarkLog(string msg)
+    {
+        TrainerLog(msg);
+        OnLog?.Invoke(msg);
     }
 
     // --- API HTTP Local ---
