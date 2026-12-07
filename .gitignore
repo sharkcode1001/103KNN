@@ -77,6 +77,8 @@ StyleCopReport.xml
 *.meta
 !103KNN.Neuromorphic.Meta/
 !103KNN.Neuromorphic.Meta/**
+103KNN.Neuromorphic.Meta/bin/
+103KNN.Neuromorphic.Meta/obj/
 *.obj
 *.iobj
 *.pch
