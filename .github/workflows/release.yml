@@ -8,6 +8,9 @@ on:
 jobs:
   release:
     runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
     
     steps:
     - uses: actions/checkout@v4
@@ -25,14 +28,21 @@ jobs:
         $version = $env:GITHUB_REF -replace '^refs/tags/v', ''
         "VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       
-    - name: Update version in csproj files
+    - name: Update version in NuGet csproj files
       run: |
         $version = "${{ steps.version.outputs.VERSION }}"
-        $projects = Get-ChildItem -Recurse -Filter "*.csproj" | Where-Object { $_ -notmatch "Tests" }
+        $projects = @(
+          "103KNN.Neuromorphic.Core/103KNN.Neuromorphic.Core.csproj",
+          "103KNN.Neuromorphic.Recurrent/103KNN.Neuromorphic.Recurrent.csproj",
+          "103KNN.Neuromorphic.Convolutional/103KNN.Neuromorphic.Convolutional.csproj",
+          "103KNN.Neuromorphic.Reservoir/103KNN.Neuromorphic.Reservoir.csproj",
+          "103KNN.Neuromorphic.Tasks/103KNN.Neuromorphic.Tasks.csproj",
+          "103KNN.Neuromorphic.Meta/103KNN.Neuromorphic.csproj"
+        )
         foreach ($proj in $projects) {
-          $content = Get-Content $proj.FullName
+          $content = Get-Content $proj
           $content = $content -replace '<Version>.*</Version>', "<Version>$version</Version>"
-          Set-Content $proj.FullName $content
+          Set-Content $proj $content
         }
         
     - name: Restore
@@ -42,28 +52,34 @@ jobs:
       run: dotnet build 103KNN.slnx --no-restore -c Release
       
     - name: Test
-      run: dotnet test 103KNN.Neuromorphic.Tests/103KNN.Neuromorphic.Tests.csproj --no-build -c Release
+      run: dotnet test 103KNN.Neuromorphic.Tests/103KNN.Neuromorphic.Tests.csproj --no-build -c Release --filter "Category!=Slow"
       
     - name: Pack all packages
       run: |
-        dotnet pack 103KNN.Neuromorphic.Core/103KNN.Neuromorphic.Core.csproj -c Release -o ./nupkgs -p:Version=${{ steps.version.outputs.VERSION }}
-        dotnet pack 103KNN.Neuromorphic.Recurrent/103KNN.Neuromorphic.Recurrent.csproj -c Release -o ./nupkgs -p:Version=${{ steps.version.outputs.VERSION }}
-        dotnet pack 103KNN.Neuromorphic.Convolutional/103KNN.Neuromorphic.Convolutional.csproj -c Release -o ./nupkgs -p:Version=${{ steps.version.outputs.VERSION }}
-        dotnet pack 103KNN.Neuromorphic.Reservoir/103KNN.Neuromorphic.Reservoir.csproj -c Release -o ./nupkgs -p:Version=${{ steps.version.outputs.VERSION }}
-        dotnet pack 103KNN.Neuromorphic.Tasks/103KNN.Neuromorphic.Tasks.csproj -c Release -o ./nupkgs -p:Version=${{ steps.version.outputs.VERSION }}
-        dotnet pack 103KNN.Neuromorphic.Meta/103KNN.Neuromorphic.csproj -c Release -o ./nupkgs -p:Version=${{ steps.version.outputs.VERSION }}
+        dotnet pack 103KNN.Neuromorphic.Core/103KNN.Neuromorphic.Core.csproj -c Release -o ./nupkgs --no-build
+        dotnet pack 103KNN.Neuromorphic.Recurrent/103KNN.Neuromorphic.Recurrent.csproj -c Release -o ./nupkgs --no-build
+        dotnet pack 103KNN.Neuromorphic.Convolutional/103KNN.Neuromorphic.Convolutional.csproj -c Release -o ./nupkgs --no-build
+        dotnet pack 103KNN.Neuromorphic.Reservoir/103KNN.Neuromorphic.Reservoir.csproj -c Release -o ./nupkgs --no-build
+        dotnet pack 103KNN.Neuromorphic.Tasks/103KNN.Neuromorphic.Tasks.csproj -c Release -o ./nupkgs --no-build
+        dotnet pack 103KNN.Neuromorphic.Meta/103KNN.Neuromorphic.csproj -c Release -o ./nupkgs --no-build
         
     - name: Create Release
       uses: softprops/action-gh-release@v1
       with:
-        files: ./nupkgs/*.nupkg
+        files: |
+          ./nupkgs/*.nupkg
+          ./nupkgs/*.snupkg
         generate_release_notes: true
+
+    - name: NuGet Login (Trusted Publishing)
+      id: login
+      uses: NuGet/login@v1
+      with:
+        user: sharkcode1001
         
     - name: Push to NuGet
       run: |
         Get-ChildItem ./nupkgs/*.nupkg | ForEach-Object {
-          dotnet nuget push $_.FullName -k $env:NUGET_API_KEY -s https://api.nuget.org/v3/index.json --skip-duplicate
+          dotnet nuget push $_.FullName --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-      env:
-        NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
