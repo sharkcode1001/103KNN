@@ -4,8 +4,8 @@
     "task": "temporal",
     "inputDim": 1,
     "outputDim": 1,
-    "samples": 50,
-    "suggestedTopology": "1-32-16-1",
+    "samples": 46,
+    "suggestedTopology": "1-48-16-1",
     "targetMse": 0.001,
     "maxEpochs": 3000,
     "description": "Nonlinear autoregressive moving average (10th order) - benchmark for temporal models"
@@ -15,8 +15,8 @@
     "task": "temporal",
     "inputDim": 1,
     "outputDim": 1,
-    "samples": 61,
-    "suggestedTopology": "1-32-16-1",
+    "samples": 58,
+    "suggestedTopology": "1-48-16-1",
     "targetMse": 0.001,
     "maxEpochs": 3000,
     "description": "Chaotic time series from delay differential equation - benchmark for temporal models"

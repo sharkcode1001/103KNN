@@ -154,7 +154,7 @@ public sealed class NeuromorphicReasoner
 
             // Verificar si alguna neurona ha tomado ventaja decisiva
             int currentLeader = -1;
-            float maxVoltage = -1.0f;
+            float maxVoltage = float.NegativeInfinity;
             for (int i = 0; i < _outputDim; i++)
             {
                 float v = _outputLayer.Neurons[i].Voltage;
@@ -165,7 +165,7 @@ public sealed class NeuromorphicReasoner
                 }
             }
 
-            if (_outputLayer.Neurons[currentLeader].HasFiredInEpisode)
+            if (currentLeader >= 0 && _outputLayer.Neurons[currentLeader].HasFiredInEpisode)
             {
                 bestNeuron = currentLeader;
                 break;

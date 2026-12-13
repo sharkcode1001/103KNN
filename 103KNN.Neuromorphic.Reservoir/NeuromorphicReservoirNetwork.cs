@@ -354,11 +354,11 @@ public sealed class NeuromorphicReservoirNetwork : IDisposable
             _outputSize = outputSize;
             _weights = new float[outputSize * inputSize];
             _biases = new float[outputSize];
-            _pInv = new float[inputSize][];
-            for (int i = 0; i < inputSize; i++)
+            _pInv = new float[inputSize + 1][];
+            for (int i = 0; i <= inputSize; i++)
             {
-                _pInv[i] = new float[inputSize];
-                _pInv[i][i] = 1.0f; // Initialize P = I
+                _pInv[i] = new float[inputSize + 1];
+                _pInv[i][i] = 1.0f; // Initialize P = I (augmented with bias)
             }
         }
 
@@ -493,26 +493,27 @@ public sealed class NeuromorphicReservoirNetwork : IDisposable
         public void UpdateRLS(ReadOnlySpan<float> x, ReadOnlySpan<float> y, float lambda)
         {
             int d = _inputSize;
+            int aug = d + 1;
             int m = _outputSize;
 
-            // P = (P - P x x^T P / (λ + x^T P x)) / λ
-            var Px = new float[d];
-            for (int i = 0; i < d; i++)
+            // Augmented input x_aug = [x, 1.0f] so RLS updates both weights and bias
+            var Px = new float[aug];
+            for (int i = 0; i < aug; i++)
             {
-                float sum = 0f;
+                float sum = _pInv[i][d]; // x_aug[d] = 1.0f
                 for (int j = 0; j < d; j++) sum += _pInv[i][j] * x[j];
                 Px[i] = sum;
             }
 
-            float xTPx = 0f;
+            float xTPx = Px[d];
             for (int i = 0; i < d; i++) xTPx += x[i] * Px[i];
             float denom = lambda + xTPx;
 
-            for (int i = 0; i < d; i++)
-                for (int j = 0; j < d; j++)
+            for (int i = 0; i < aug; i++)
+                for (int j = 0; j < aug; j++)
                     _pInv[i][j] = (_pInv[i][j] - Px[i] * Px[j] / denom) / lambda;
 
-            // Update weights: W = W + (y - W x) x^T P / (λ + x^T P x)
+            // Update weights and bias: [W, b] += (y - (W x + b)) * Px^T / (λ + x^T P x)
             for (int o = 0; o < m; o++)
             {
                 float pred = _biases[o];
@@ -521,6 +522,7 @@ public sealed class NeuromorphicReservoirNetwork : IDisposable
 
                 for (int i = 0; i < d; i++)
                     _weights[o * d + i] += err * Px[i] / denom;
+                _biases[o] += err * Px[d] / denom;
             }
         }
     }

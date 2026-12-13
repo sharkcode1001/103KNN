@@ -208,6 +208,7 @@ public static class NeuromorphicModelPersistence
 
             Array.Copy(sl.Biases, layer.Biases, layer.OutputDim);
             Array.Copy(sl.Weights, layer.Weights, layer.Weights.Length);
+            layer.SyncTransposedWeights();
 
             if (pkg.FormatVersion == CheckpointFormatVersion)
             {

@@ -773,3 +773,76 @@ public class NeuromorphicConv2DPersistenceTests
         }
     }
 }
+
+public class Alpha3CorrectnessFixesTests
+{
+    [Fact]
+    public void Reasoner_HighEarlyExitThreshold_DoesNotCrashWhenVoltagesAreLow()
+    {
+        var cfg = new _103KNN.Neuromorphic.Core.CognitiveConfig
+        {
+            EarlyExitConfidenceThreshold = 100f,
+            MaxDeliberationSteps = 5
+        };
+        var reasoner = new _103KNN.Neuromorphic.Reasoning.NeuromorphicReasoner(4, 8, 3, cfg, new Random(42));
+        var rng = new Random(123);
+        for (int trial = 0; trial < 50; trial++)
+        {
+            var input = new float[4];
+            for (int k = 0; k < 4; k++)
+                input[k] = (float)(rng.NextDouble() * 4.0 - 2.0);
+            var result = reasoner.Reason(input);
+            Assert.InRange(result.PredictedIndex, 0, 2);
+        }
+    }
+
+    [Fact]
+    public void Reservoir_UpdateReadoutOnline_LearnsBiasOnConstantTarget()
+    {
+        var net = new NeuromorphicReservoirNetwork(2, 16, 1, seed: 7);
+        var zeroInput = new float[] { 0f, 0f };
+        var target = new float[] { 0.5f };
+
+        for (int i = 0; i < 40; i++)
+            net.UpdateReadoutOnline(zeroInput, target, forgettingFactor: 0.99f);
+
+        var (_, biases) = net.GetReadoutWeights();
+        Assert.True(MathF.Abs(biases[0] - 0.5f) < 0.1f, $"Expected bias near 0.5, got {biases[0]}");
+        var pred = net.Predict(zeroInput);
+        Assert.True(MathF.Abs(pred[0] - 0.5f) < 0.1f, $"Expected pred near 0.5, got {pred[0]}");
+    }
+
+    [Fact]
+    public void Recurrent_TrainSequence_EmptySequenceThrows()
+    {
+        var net = new NeuromorphicRecurrentNetwork(2, 8, 1);
+        Assert.Throws<ArgumentException>(() => net.TrainSequence(Array.Empty<float[]>(), Array.Empty<float[]>()));
+    }
+
+    [Fact]
+    public void Recurrent_TrainSequence_StaticTaskLossDropsSignificantly()
+    {
+        var net = new NeuromorphicRecurrentNetwork(2, 16, 1, seed: 103);
+        var inputs = new[]
+        {
+            new float[] { 0.1f, 0.9f },
+            new float[] { 0.9f, 0.1f },
+            new float[] { 0.2f, 0.8f },
+            new float[] { 0.8f, 0.2f }
+        };
+        var targets = new[]
+        {
+            new float[] { 0.2f },
+            new float[] { 0.8f },
+            new float[] { 0.3f },
+            new float[] { 0.7f }
+        };
+
+        float firstLoss = net.TrainSequence(inputs, targets, learningRate: 0.01f);
+        float lastLoss = firstLoss;
+        for (int ep = 0; ep < 80; ep++)
+            lastLoss = net.TrainSequence(inputs, targets, learningRate: 0.01f);
+
+        Assert.True(lastLoss < firstLoss * 0.25f, $"Expected significant loss drop, first={firstLoss}, last={lastLoss}");
+    }
+}

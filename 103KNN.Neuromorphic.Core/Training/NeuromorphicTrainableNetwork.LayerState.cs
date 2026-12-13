@@ -19,6 +19,7 @@ public partial class NeuromorphicFeedforwardNetwork
         public bool[] Mask { get; }
         public int[][] ConnectedTargets { get; }
         public float[] Weights { get; }
+        internal float[]? WeightsT { get; }
         public float[] Biases { get; }
         public float[] AdamM { get; }
         public float[] AdamV { get; }
@@ -81,6 +82,7 @@ public partial class NeuromorphicFeedforwardNetwork
             }
 
             IsFullyConnected = activeCount == total;
+            WeightsT = IsFullyConnected ? new float[total] : null;
             ConnectedTargets = new int[InputDim][];
             for (int i = 0; i < InputDim; i++)
                 ConnectedTargets[i] = perSource[i].ToArray();
@@ -96,6 +98,21 @@ public partial class NeuromorphicFeedforwardNetwork
                     {
                         Weights[idx] = (float)((rng.NextDouble() * 2.0 - 1.0) * stdDev);
                     }
+                }
+            }
+
+            SyncTransposedWeights();
+        }
+
+        internal void SyncTransposedWeights()
+        {
+            if (WeightsT == null) return;
+            for (int j = 0; j < OutputDim; j++)
+            {
+                int rowOffset = j * InputDim;
+                for (int i = 0; i < InputDim; i++)
+                {
+                    WeightsT[i * OutputDim + j] = Weights[rowOffset + i];
                 }
             }
         }

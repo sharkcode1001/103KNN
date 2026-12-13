@@ -6,7 +6,7 @@
     "outputDim": 1,
     "samples": 20,
     "suggestedTopology": "11-32-16-1",
-    "targetMse": 0.01,
+    "targetMse": 0.005,
     "maxEpochs": 2000,
     "description": "Predict wine quality from physicochemical properties (UCI)"
   },
@@ -15,9 +15,9 @@
     "task": "regression",
     "inputDim": 8,
     "outputDim": 1,
-    "samples": 20,
-    "suggestedTopology": "8-32-16-1",
-    "targetMse": 0.01,
+    "samples": 1030,
+    "suggestedTopology": "8-64-32-1",
+    "targetMse": 0.005,
     "maxEpochs": 2000,
     "description": "Predict concrete compressive strength from ingredients (UCI)"
   },
@@ -26,9 +26,9 @@
     "task": "regression",
     "inputDim": 8,
     "outputDim": 2,
-    "samples": 20,
-    "suggestedTopology": "8-32-16-2",
-    "targetMse": 0.01,
+    "samples": 768,
+    "suggestedTopology": "8-64-32-2",
+    "targetMse": 0.002,
     "maxEpochs": 2000,
     "description": "Predict heating/cooling load from building parameters (UCI)"
   }

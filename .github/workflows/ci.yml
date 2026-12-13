@@ -36,7 +36,7 @@ jobs:
         run: dotnet build 103KNN.slnx --configuration Release --no-restore
 
       - name: Test
-        run: dotnet test 103KNN.Neuromorphic.Tests/103KNN.Neuromorphic.Tests.csproj --configuration Release --no-build --verbosity normal
+        run: dotnet test 103KNN.Neuromorphic.Tests/103KNN.Neuromorphic.Tests.csproj --configuration Release --no-build --filter "Category!=Slow" --verbosity normal
 
       - name: Pack (Pre-release)
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')

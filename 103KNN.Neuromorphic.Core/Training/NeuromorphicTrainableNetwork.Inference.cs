@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using _103KNN.Neuromorphic.Core;
@@ -238,6 +239,9 @@ public partial class NeuromorphicFeedforwardNetwork
             float[] lastTimes = scratch.NeuronLastTimestamp[l];
             bool[] fired = scratch.NeuronFired[l];
             float[] wArr = layer.Weights;
+            float[]? wTArr = layer.WeightsT;
+            int vecLen = Vector<float>.Count;
+            bool useSimdDense = wTArr != null && Vector.IsHardwareAccelerated && outDim >= vecLen;
 
             Array.Clear(net);
             Array.Clear(voltages);
@@ -249,46 +253,118 @@ public partial class NeuromorphicFeedforwardNetwork
                 times[j] = float.PositiveInfinity;
             }
 
-            for (int s = 0; s < currentSpikeCount; s++)
+            if (isOutputLayer && useSimdDense)
             {
-                var sp = currentSpikes[s];
-                int pre = sp.FeatureIndex;
-                if ((uint)pre >= (uint)inDim) continue;
-
-                float val = currentValues[pre];
-                int[] targets = layer.ConnectedTargets[pre];
-                synapticOpsCount += targets.Length;
-
-                for (int tIdx = 0; tIdx < targets.Length; tIdx++)
+                for (int s = 0; s < currentSpikeCount; s++)
                 {
-                    int j = targets[tIdx];
-                    float current = wArr[j * inDim + pre] * val;
-                    net[j] += current;
+                    var sp = currentSpikes[s];
+                    int pre = sp.FeatureIndex;
+                    if ((uint)pre >= (uint)inDim) continue;
 
-                    if (!isOutputLayer)
+                    float val = currentValues[pre];
+                    synapticOpsCount += outDim;
+                    int rowT = pre * outDim;
+                    var vVal = new Vector<float>(val);
+                    int j = 0;
+                    for (; j <= outDim - vecLen; j += vecLen)
                     {
-                        float dt = sp.Timestamp - lastTimes[j];
-                        if (dt > 0f)
-                        {
-                            voltages[j] *= ComputeTimeDecay(dt, decay, logDecay);
-                            thresholds[j] = baseThresh + (thresholds[j] - baseThresh) * ComputeTimeDecay(dt, threshDecay, logThreshDecay);
-                            lastTimes[j] = sp.Timestamp;
-                        }
+                        var vNet = new Vector<float>(net, j) + new Vector<float>(wTArr!, rowT + j) * vVal;
+                        vNet.CopyTo(net, j);
+                    }
+                    for (; j < outDim; j++)
+                        net[j] += wTArr![rowT + j] * val;
+                }
+            }
+            else if (wTArr != null)
+            {
+                for (int s = 0; s < currentSpikeCount; s++)
+                {
+                    var sp = currentSpikes[s];
+                    int pre = sp.FeatureIndex;
+                    if ((uint)pre >= (uint)inDim) continue;
 
-                        float v = voltages[j] + current;
-                        if (v >= thresholds[j])
+                    float val = currentValues[pre];
+                    synapticOpsCount += outDim;
+                    int rowT = pre * outDim;
+                    float spTime = sp.Timestamp;
+
+                    for (int j = 0; j < outDim; j++)
+                    {
+                        float current = wTArr[rowT + j] * val;
+                        net[j] += current;
+
+                        if (!isOutputLayer)
                         {
-                            if (!fired[j])
+                            float dt = spTime - lastTimes[j];
+                            if (dt > 0f)
                             {
-                                fired[j] = true;
-                                times[j] = sp.Timestamp;
+                                voltages[j] *= ComputeTimeDecay(dt, decay, logDecay);
+                                thresholds[j] = baseThresh + (thresholds[j] - baseThresh) * ComputeTimeDecay(dt, threshDecay, logThreshDecay);
+                                lastTimes[j] = spTime;
                             }
-                            voltages[j] = 0.0f;
-                            thresholds[j] += adaptRate;
+
+                            float v = voltages[j] + current;
+                            if (v >= thresholds[j])
+                            {
+                                if (!fired[j])
+                                {
+                                    fired[j] = true;
+                                    times[j] = spTime;
+                                }
+                                voltages[j] = 0.0f;
+                                thresholds[j] += adaptRate;
+                            }
+                            else
+                            {
+                                voltages[j] = v;
+                            }
                         }
-                        else
+                    }
+                }
+            }
+            else
+            {
+                for (int s = 0; s < currentSpikeCount; s++)
+                {
+                    var sp = currentSpikes[s];
+                    int pre = sp.FeatureIndex;
+                    if ((uint)pre >= (uint)inDim) continue;
+
+                    float val = currentValues[pre];
+                    int[] targets = layer.ConnectedTargets[pre];
+                    synapticOpsCount += targets.Length;
+
+                    for (int tIdx = 0; tIdx < targets.Length; tIdx++)
+                    {
+                        int j = targets[tIdx];
+                        float current = wArr[j * inDim + pre] * val;
+                        net[j] += current;
+
+                        if (!isOutputLayer)
                         {
-                            voltages[j] = v;
+                            float dt = sp.Timestamp - lastTimes[j];
+                            if (dt > 0f)
+                            {
+                                voltages[j] *= ComputeTimeDecay(dt, decay, logDecay);
+                                thresholds[j] = baseThresh + (thresholds[j] - baseThresh) * ComputeTimeDecay(dt, threshDecay, logThreshDecay);
+                                lastTimes[j] = sp.Timestamp;
+                            }
+
+                            float v = voltages[j] + current;
+                            if (v >= thresholds[j])
+                            {
+                                if (!fired[j])
+                                {
+                                    fired[j] = true;
+                                    times[j] = sp.Timestamp;
+                                }
+                                voltages[j] = 0.0f;
+                                thresholds[j] += adaptRate;
+                            }
+                            else
+                            {
+                                voltages[j] = v;
+                            }
                         }
                     }
                 }

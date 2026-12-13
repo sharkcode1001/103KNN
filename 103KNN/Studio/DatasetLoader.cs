@@ -139,8 +139,9 @@ public static class DatasetLoader
             var parts = lines[i].Split(new[] { ',', ';', '\t' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(p => p.Trim()).ToArray();
 
-            if (parts.Length != inputCount + outputCount)
-                throw new InvalidOperationException($"Row {i + 1} has {parts.Length} columns, expected {inputCount + outputCount}");
+            bool isSingleClassIndex = parts.Length == inputCount + 1 && outputCount > 1;
+            if (!isSingleClassIndex && parts.Length != inputCount + outputCount)
+                throw new InvalidOperationException($"Row {i + 1} has {parts.Length} columns, expected {inputCount + outputCount} (or {inputCount + 1} with class index)");
 
             inputs[i] = new float[inputCount];
             targets[i] = new float[outputCount];
@@ -148,8 +149,18 @@ public static class DatasetLoader
             for (int j = 0; j < inputCount; j++)
                 inputs[i][j] = float.Parse(parts[j], System.Globalization.CultureInfo.InvariantCulture);
 
-            for (int j = 0; j < outputCount; j++)
-                targets[i][j] = float.Parse(parts[inputCount + j], System.Globalization.CultureInfo.InvariantCulture);
+            if (isSingleClassIndex)
+            {
+                int classIdx = (int)MathF.Round(float.Parse(parts[inputCount], System.Globalization.CultureInfo.InvariantCulture));
+                if (classIdx < 0 || classIdx >= outputCount)
+                    throw new InvalidOperationException($"Row {i + 1} class index {classIdx} out of range [0, {outputCount - 1}]");
+                targets[i][classIdx] = 1.0f;
+            }
+            else
+            {
+                for (int j = 0; j < outputCount; j++)
+                    targets[i][j] = float.Parse(parts[inputCount + j], System.Globalization.CultureInfo.InvariantCulture);
+            }
         }
 
         return (inputs, targets);

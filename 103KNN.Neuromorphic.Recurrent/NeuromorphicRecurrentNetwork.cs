@@ -37,6 +37,7 @@ public int InputSize => _inputSize;
     internal List<RecurrentConnection> RecurrentConnections => _recurrentConnections;
     internal NeuromorphicFeedforwardNetwork Backbone => _backbone;
     internal float[] HiddenState => _hiddenState;
+    internal RecurrentAdamState? AdamState { get; set; }
 
     public NeuromorphicRecurrentNetwork(
         int inputSize,
@@ -202,15 +203,19 @@ public int InputSize => _inputSize;
     }
 
     /// <summary>
-    /// Trains on a sequence using truncated BPTT with surrogate gradients.
+    /// Trains on a sequence using truncated BPTT with surrogate gradients and Adam.
     /// </summary>
-    public float TrainSequence(float[][] inputs, float[][] targets, float learningRate = 0.005f, float stdpRate = 0.002f, int truncationLength = 20)
+    public float TrainSequence(float[][] inputs, float[][] targets, float learningRate = 0.005f, float stdpRate = 0f, int truncationLength = 20)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(NeuromorphicRecurrentNetwork));
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(targets);
         if (inputs.Length != targets.Length)
             throw new ArgumentException("Inputs and targets must have same sequence length");
+        if (inputs.Length == 0)
+            throw new ArgumentException("Sequence must contain at least one time step.", nameof(inputs));
 
-        using var bptt = new NeuromorphicRecurrentBPTT(this, learningRate, truncationLength);
+        using var bptt = new NeuromorphicRecurrentBPTT(this, learningRate, truncationLength, stdpRate);
         return bptt.TrainSequence(inputs, targets);
     }
 

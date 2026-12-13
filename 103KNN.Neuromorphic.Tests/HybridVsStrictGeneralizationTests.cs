@@ -261,6 +261,7 @@ public class HybridVsStrictGeneralizationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    [Trait("Category", "Slow")]
     public void ExecuteGeneralizationProtocol_HybridVsStrictSpiking_ThreeRealDatasets()
     {
         string root = FindRepoRoot();

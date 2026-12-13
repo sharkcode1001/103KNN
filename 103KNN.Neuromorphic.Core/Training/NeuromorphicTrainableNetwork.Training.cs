@@ -200,6 +200,8 @@ public partial class NeuromorphicFeedforwardNetwork
                     wArr[idx] -= lrCorrected * mArr[idx] / (MathF.Sqrt(vArr[idx]) + eps);
                 }
             }
+
+            layer.SyncTransposedWeights();
         }
 
         int outCount = _layers[^1].OutputDim;
@@ -224,7 +226,7 @@ public partial class NeuromorphicFeedforwardNetwork
         {
             if (lossType == NeuromorphicLossType.BinaryCrossEntropy)
             {
-                float p = Math.Clamp(pred[k], 1e-6f, 1.0f - 1e-6f);
+                float p = Math.Clamp((pred[k] + 0.1f) / 1.2f, 1e-6f, 1.0f - 1e-6f);
                 float y = Math.Clamp(target[k], 0.0f, 1.0f);
                 scratch.MseSum += -(y * MathF.Log(p) + (1.0f - y) * MathF.Log(1.0f - p));
                 delta[k] = (p - y) / outDim;

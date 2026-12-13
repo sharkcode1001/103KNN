@@ -14,15 +14,22 @@ public sealed class NeuromorphicRecurrentBPTT : IDisposable
     private readonly NeuromorphicRecurrentNetwork _network;
     private readonly float _learningRate;
     private readonly int _truncationLength;
+    private readonly float _stdpRate;
 
     public NeuromorphicRecurrentBPTT(
         NeuromorphicRecurrentNetwork network,
         float learningRate = 0.005f,
-        int truncationLength = 20)
+        int truncationLength = 20,
+        float stdpRate = 0f)
     {
         _network = network ?? throw new ArgumentNullException(nameof(network));
+        if (!float.IsFinite(learningRate) || learningRate <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(learningRate));
+        if (!float.IsFinite(stdpRate) || stdpRate < 0f)
+            throw new ArgumentOutOfRangeException(nameof(stdpRate));
         _learningRate = learningRate;
         _truncationLength = Math.Max(1, truncationLength);
+        _stdpRate = stdpRate;
     }
 
     /// <summary>
@@ -31,9 +38,12 @@ public sealed class NeuromorphicRecurrentBPTT : IDisposable
     /// </summary>
     public float TrainSequence(float[][] inputs, float[][] targets)
     {
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(targets);
         if (inputs.Length != targets.Length)
             throw new ArgumentException("Inputs and targets must have same sequence length");
-        if (inputs.Length == 0) return 0f;
+        if (inputs.Length == 0)
+            throw new ArgumentException("Sequence must contain at least one time step.", nameof(inputs));
 
         int seqLen = inputs.Length;
         int inDim = _network.InputSize;
@@ -123,7 +133,10 @@ public sealed class NeuromorphicRecurrentBPTT : IDisposable
             for (int c = 0; c < recConns.Count; c++)
             {
                 var conn = recConns[c];
-                gradWRec[c] += dPre[conn.Target] * hPrev[t][conn.Source];
+                float gRec = dPre[conn.Target] * hPrev[t][conn.Source];
+                if (_stdpRate > 0f)
+                    gRec *= 1.0f + _stdpRate * hPrev[t][conn.Source] * hCurr[t][conn.Target];
+                gradWRec[c] += gRec;
                 if (propagateFurther)
                     dhNext[conn.Source] += conn.Weight * dPre[conn.Target];
             }
@@ -131,32 +144,71 @@ public sealed class NeuromorphicRecurrentBPTT : IDisposable
             if (!propagateFurther)
                 stepsSinceReset = 0;
 
-            // Surrogate gradient into W_in / b_in
+            // Surrogate gradient into W_in / b_in (aligned with hidden LeakyReLU-like activation)
             for (int i = 0; i < hidDim; i++)
             {
-                float s = Math.Clamp((ffActs[t][i] + 0.1f) / 1.2f, 0.01f, 0.99f);
-                float dZIn = dPre[i] * (1.2f * s * (1.0f - s));
+                float dActHidden = ffActs[t][i] > 0f ? 1.0f : 0.1f;
+                float dZIn = dPre[i] * dActHidden;
                 gradBIn[i] += dZIn;
                 for (int x = 0; x < inDim; x++)
                     gradWIn[i * inDim + x] += dZIn * inputs[t][x];
             }
         }
 
-        // Apply clipped gradient step normalized by sequence length
-        float stepScale = _learningRate / seqLen;
-        for (int i = 0; i < W_out.Length; i++)
-            W_out[i] -= stepScale * Math.Clamp(gradWOut[i], -5f, 5f);
-        for (int i = 0; i < b_out.Length; i++)
-            b_out[i] -= stepScale * Math.Clamp(gradBOut[i], -5f, 5f);
+        // Apply Adam update with persistent state on the network
+        var adam = _network.AdamState ??= new RecurrentAdamState(W_out.Length, b_out.Length, recConns.Count, W_in.Length, b_in.Length);
+        adam.Step++;
+        const float beta1 = 0.9f;
+        const float beta2 = 0.999f;
+        const float eps = 1e-8f;
+        float bc1 = 1.0f - MathF.Pow(beta1, adam.Step);
+        float bc2 = 1.0f - MathF.Pow(beta2, adam.Step);
+        float lrCorrected = _learningRate * MathF.Sqrt(bc2) / bc1;
+        float invSeq = 1.0f / seqLen;
+
+        ApplyAdam(W_out, gradWOut, adam.MWOut, adam.VWOut, invSeq, lrCorrected, beta1, beta2, eps);
+        ApplyAdam(b_out, gradBOut, adam.MBOut, adam.VBOut, invSeq, lrCorrected, beta1, beta2, eps);
+        ApplyAdam(W_in, gradWIn, adam.MWIn, adam.VWIn, invSeq, lrCorrected, beta1, beta2, eps);
+        ApplyAdam(b_in, gradBIn, adam.MBIn, adam.VBIn, invSeq, lrCorrected, beta1, beta2, eps);
+
         for (int i = 0; i < recConns.Count; i++)
-            recConns[i].Weight -= stepScale * Math.Clamp(gradWRec[i], -5f, 5f);
-        for (int i = 0; i < W_in.Length; i++)
-            W_in[i] -= stepScale * Math.Clamp(gradWIn[i], -5f, 5f);
-        for (int i = 0; i < b_in.Length; i++)
-            b_in[i] -= stepScale * Math.Clamp(gradBIn[i], -5f, 5f);
+        {
+            float g = Math.Clamp(gradWRec[i] * invSeq, -5f, 5f);
+            adam.MWRec[i] = beta1 * adam.MWRec[i] + (1f - beta1) * g;
+            adam.VWRec[i] = beta2 * adam.VWRec[i] + (1f - beta2) * g * g;
+            recConns[i].Weight -= lrCorrected * adam.MWRec[i] / (MathF.Sqrt(adam.VWRec[i]) + eps);
+        }
 
         return totalLoss / (seqLen * outDim);
     }
 
+    private static void ApplyAdam(float[] p, float[] grad, float[] m, float[] v, float invSeq, float lrCorrected, float beta1, float beta2, float eps)
+    {
+        for (int i = 0; i < p.Length; i++)
+        {
+            float g = Math.Clamp(grad[i] * invSeq, -5f, 5f);
+            m[i] = beta1 * m[i] + (1f - beta1) * g;
+            v[i] = beta2 * v[i] + (1f - beta2) * g * g;
+            p[i] -= lrCorrected * m[i] / (MathF.Sqrt(v[i]) + eps);
+        }
+    }
+
     public void Dispose() { }
+}
+
+internal sealed class RecurrentAdamState
+{
+    public int Step;
+    public readonly float[] MWOut, VWOut, MBOut, VBOut;
+    public readonly float[] MWRec, VWRec;
+    public readonly float[] MWIn, VWIn, MBIn, VBIn;
+
+    public RecurrentAdamState(int wOutLen, int bOutLen, int wRecLen, int wInLen, int bInLen)
+    {
+        MWOut = new float[wOutLen]; VWOut = new float[wOutLen];
+        MBOut = new float[bOutLen]; VBOut = new float[bOutLen];
+        MWRec = new float[wRecLen]; VWRec = new float[wRecLen];
+        MWIn = new float[wInLen];   VWIn = new float[wInLen];
+        MBIn = new float[bInLen];   VBIn = new float[bInLen];
+    }
 }
