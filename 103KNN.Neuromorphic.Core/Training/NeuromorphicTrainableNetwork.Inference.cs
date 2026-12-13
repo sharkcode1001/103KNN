@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using _103KNN.Neuromorphic.Core;
@@ -127,20 +128,33 @@ public partial class NeuromorphicFeedforwardNetwork
         return MathF.Exp(dt * logDecay);
     }
 
+    private sealed class SpikeTimestampComparer : IComparer<Spike>
+    {
+        public static readonly SpikeTimestampComparer Instance = new();
+        public int Compare(Spike x, Spike y) => x.Timestamp.CompareTo(y.Timestamp);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SortSpikesInline(Spike[] arr, int count)
     {
-        for (int i = 1; i < count; i++)
+        if (count <= 32)
         {
-            Spike key = arr[i];
-            float keyT = key.Timestamp;
-            int j = i - 1;
-            while (j >= 0 && arr[j].Timestamp > keyT)
+            for (int i = 1; i < count; i++)
             {
-                arr[j + 1] = arr[j];
-                j--;
+                Spike key = arr[i];
+                float keyT = key.Timestamp;
+                int j = i - 1;
+                while (j >= 0 && arr[j].Timestamp > keyT)
+                {
+                    arr[j + 1] = arr[j];
+                    j--;
+                }
+                arr[j + 1] = key;
             }
-            arr[j + 1] = key;
+        }
+        else
+        {
+            Array.Sort(arr, 0, count, SpikeTimestampComparer.Instance);
         }
     }
 
@@ -352,18 +366,30 @@ public partial class NeuromorphicFeedforwardNetwork
     }
 
     /// <summary>
-    /// Runs forward pass and returns activations of a specific hidden layer (0-indexed).
-    /// Layer 0 = input, Layer 1 = first hidden, etc.
+    /// Runs forward pass and returns activations of a specific layer output (0-indexed:
+    /// 0 = first hidden layer, <c>Layers.Count - 1</c> = output layer).
     /// </summary>
     public float[] GetLayerActivations(ReadOnlySpan<float> input, int layerIndex)
     {
         ThrowIfDisposed();
+        int expectedIn = _layers[0].InputDim;
+        if (input.Length != expectedIn)
+            throw new ArgumentException($"Dimensión de entrada inválida: se esperaban {expectedIn} valores y se recibieron {input.Length}.", nameof(input));
+        ValidateFiniteValues(input, nameof(input));
         if (layerIndex < 0 || layerIndex >= _layers.Count)
             throw new ArgumentOutOfRangeException(nameof(layerIndex), $"Layer index must be in [0, {_layers.Count - 1}]");
 
-        var scratch = _scratchLocal.Value!;
-        _ = ForwardFast(input, scratch, out _);
-        return (float[])scratch.LayerActs[layerIndex + 1].Clone();
+        EnterReadLockSafe();
+        try
+        {
+            var scratch = _scratchLocal.Value!;
+            _ = ForwardFast(input, scratch, out _);
+            return (float[])scratch.LayerActs[layerIndex + 1].Clone();
+        }
+        finally
+        {
+            ExitReadLockSafe();
+        }
     }
 
     /// <summary>

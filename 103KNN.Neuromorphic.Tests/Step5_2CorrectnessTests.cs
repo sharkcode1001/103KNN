@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using _103KNN.Neuromorphic.Core;
 using _103KNN.Neuromorphic.Neurons;
+using _103KNN.Neuromorphic.Reservoir;
 using _103KNN.Neuromorphic.Training;
 using Xunit;
 using Xunit.Abstractions;
@@ -197,5 +198,73 @@ public class Step5_2CorrectnessTests(ITestOutputHelper output)
         output.WriteLine($"5-Seed MSE: {meanMse:F6} ± {stdMse:F6} | Latency p50={p50Us:F2} us, p95={p95Us:F2} us");
         Assert.True(meanMse < 0.1);
         Assert.True(p50Us > 0 && p95Us >= p50Us);
+    }
+
+    [Fact]
+    public void Phase0_Fixes_ValidateGuardsDefaultsPersistenceAndReservoirRidge()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(2, 4), new(4, 1) };
+        using var netNull = new NeuromorphicFeedforwardNetwork(maps, config: null, seed: 103);
+        using var netDef = new NeuromorphicFeedforwardNetwork(maps, new CognitiveConfig(), seed: 103);
+
+        Assert.Equal(netDef.Config.BaseThreshold, netNull.Config.BaseThreshold);
+        Assert.Equal(netDef.Config.LateralInhibitionFactor, netNull.Config.LateralInhibitionFactor);
+        Assert.Equal(netDef.Config.ThresholdAdaptationRate, netNull.Config.ThresholdAdaptationRate);
+
+        // Defensive copy of maps
+        maps.Clear();
+        Assert.Equal(2, netNull.Maps.Count);
+
+        // GetLayerActivations guards
+        Assert.Throws<ArgumentException>(() => netNull.GetLayerActivations([0.5f], 0));
+        Assert.Throws<ArgumentException>(() => netNull.GetLayerActivations([0.5f, 0.5f, 0.5f], 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => netNull.GetLayerActivations([float.NaN, 0.5f], 0));
+        float[] hidden = netNull.GetLayerActivations([0.5f, 0.5f], 0);
+        Assert.Equal(4, hidden.Length);
+
+        // Persistence rejects empty Connections
+        string badConnPath = Path.Combine(Path.GetTempPath(), $"103knn_empty_conn_{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(badConnPath, """
+            {
+              "FormatVersion": 1,
+              "Config": { "BaseThreshold": 0.35, "MembraneDecay": 0.9, "LateralInhibitionFactor": 0.15, "ThresholdAdaptationRate": 0.2, "TimeWindow": 1.0 },
+              "Layers": [
+                { "SourceSize": 2, "TargetSize": 2, "Connections": [], "Weights": [0.1, 0.2, 0.3, 0.4], "Biases": [0, 0] }
+              ]
+            }
+            """);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.Load(badConnPath));
+        }
+        finally
+        {
+            if (File.Exists(badConnPath)) File.Delete(badConnPath);
+        }
+
+        // Reservoir ridge stability at size >= 32 with default lambda (1e-6)
+        var res = new NeuromorphicReservoirNetwork(inputSize: 2, reservoirSize: 64, outputSize: 1, seed: 42);
+        var seqIn = Enumerable.Range(0, 20).Select(i => new[] { i * 0.05f, 1f - i * 0.05f }).ToArray();
+        var seqOut = Enumerable.Range(0, 20).Select(i => new[] { 2.0f + i * 0.05f }).ToArray();
+        float mseRes = res.TrainReadout(seqIn, seqOut, ridgeLambda: 1e-6f);
+        Assert.True(float.IsFinite(mseRes));
+        float[] resPred = res.Step([0.5f, 0.5f]);
+        Assert.True(float.IsFinite(resPred[0]));
+
+        // Phase 3: BinaryCrossEntropy loss & >32 spike sorting path
+        var bigMaps = new List<NeuromorphicLayerMap> { new(64, 16), new(16, 1) };
+        using var bigNet = new NeuromorphicFeedforwardNetwork(bigMaps, seed: 7);
+        var xBig = new float[4][];
+        var yBig = new float[4][];
+        for (int b = 0; b < 4; b++)
+        {
+            xBig[b] = Enumerable.Range(0, 64).Select(i => ((i + b) % 3 + 1) * 0.25f).ToArray();
+            yBig[b] = new[] { (b % 2 == 0) ? 1f : 0f };
+        }
+        float bce0 = bigNet.TrainStep(xBig, yBig, NeuromorphicLossType.BinaryCrossEntropy, learningRate: 0.01f);
+        float bceN = bce0;
+        for (int e = 0; e < 20; e++)
+            bceN = bigNet.TrainStep(xBig, yBig, NeuromorphicLossType.BinaryCrossEntropy, learningRate: 0.01f);
+        Assert.True(float.IsFinite(bceN) && bceN < bce0);
     }
 }

@@ -125,7 +125,24 @@ public static class NeuromorphicModelPersistence
             : baseFilePath + ".json";
 
         var json = JsonSerializer.Serialize(pkg, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(jsonPath, json);
+        WriteAllTextAtomic(jsonPath, json);
+    }
+
+    private static void WriteAllTextAtomic(string path, string content)
+    {
+        string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? ".";
+        Directory.CreateDirectory(dir);
+        string tmpPath = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tmpPath, content);
+            File.Move(tmpPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmpPath))
+                File.Delete(tmpPath);
+        }
     }
 
     private static void ValidateFiniteArray(float[] arr, string fieldName)
@@ -165,12 +182,11 @@ public static class NeuromorphicModelPersistence
         {
             if (sl == null)
                 throw new InvalidDataException("El modelo contiene una capa nula.");
-            var conns = new List<(int, int)>(sl.Connections?.Count ?? 0);
-            if (sl.Connections != null)
-            {
-                foreach (var c in sl.Connections)
-                    conns.Add((c.Source, c.Target));
-            }
+            if (sl.Connections == null || sl.Connections.Count == 0)
+                throw new InvalidDataException("La capa deserializada no contiene conexiones.");
+            var conns = new List<(int, int)>(sl.Connections.Count);
+            foreach (var c in sl.Connections)
+                conns.Add((c.Source, c.Target));
 
             maps.Add(new NeuromorphicLayerMap(sl.SourceSize, sl.TargetSize, conns));
         }

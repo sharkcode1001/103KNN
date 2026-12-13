@@ -96,13 +96,19 @@ public sealed class NeuromorphicReasoner
         }
 
         // Si la neurona líder disparó con clara ventaja de tiempo sobre la segunda
+        float confidence = bestNeuron < 0
+            ? 0f
+            : (float.IsPositiveInfinity(secondEarliestTime)
+                ? 0.96f
+                : Math.Clamp(0.75f + (secondEarliestTime - earliestTime) * 2.0f, 0.75f, 0.99f));
+
         bool confidentFirstSpike = bestNeuron >= 0 &&
-                                  (float.IsPositiveInfinity(secondEarliestTime) || (secondEarliestTime - earliestTime) > 0.03f);
+                                  (float.IsPositiveInfinity(secondEarliestTime) || (secondEarliestTime - earliestTime) > 0.03f) &&
+                                  confidence >= _config.EarlyExitConfidenceThreshold;
 
         if (confidentFirstSpike)
         {
             sw.Stop();
-            float confidence = float.IsPositiveInfinity(secondEarliestTime) ? 0.96f : Math.Clamp(0.75f + (secondEarliestTime - earliestTime) * 2.0f, 0.75f, 0.99f);
 
             return new CognitiveReasoningResult(
                 PredictedIndex: bestNeuron,

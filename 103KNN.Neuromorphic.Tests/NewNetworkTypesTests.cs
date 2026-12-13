@@ -82,6 +82,40 @@ public class NeuromorphicRecurrentNetworkTests
         net.Dispose();
         net.Dispose(); // No exception
     }
+
+    [Fact]
+    public void HistoryDependence_And_TruncatedBPTT_Work()
+    {
+        using var netFull = new NeuromorphicRecurrentNetwork(2, 8, 1, seed: 42, recurrenceType: RecurrenceType.Full);
+        using var netSparse = new NeuromorphicRecurrentNetwork(2, 8, 1, seed: 42, recurrenceType: RecurrenceType.Sparse, recurrentSparsity: 0.25f);
+        using var netDiag = new NeuromorphicRecurrentNetwork(2, 8, 1, seed: 42, recurrenceType: RecurrenceType.OutputFeedback);
+
+        // History A: [1, 0] -> [0.2, 0.2]
+        netFull.ResetState();
+        netFull.Step(new float[] { 1f, 0f });
+        float outA = netFull.Step(new float[] { 0.2f, 0.2f })[0];
+
+        // History B: [0, 1] -> [0.2, 0.2]
+        netFull.ResetState();
+        netFull.Step(new float[] { 0f, 1f });
+        float outB = netFull.Step(new float[] { 0.2f, 0.2f })[0];
+
+        Assert.NotEqual(outA, outB);
+
+        // BPTT reduces loss on a temporal sequence
+        float[][] seqIn = [[1f, 0f], [0f, 0f], [0f, 1f], [0f, 0f]];
+        float[][] seqOut = [[0.2f], [0.8f], [0.2f], [0.2f]];
+        float firstLoss = netFull.TrainSequence(seqIn, seqOut, learningRate: 0.05f, truncationLength: 4);
+        float lastLoss = firstLoss;
+        for (int e = 0; e < 40; e++)
+            lastLoss = netFull.TrainSequence(seqIn, seqOut, learningRate: 0.05f, truncationLength: 4);
+
+        Assert.True(float.IsFinite(lastLoss));
+        Assert.True(lastLoss < firstLoss, $"Expected BPTT to reduce loss: first={firstLoss}, last={lastLoss}");
+        netSparse.Step(new float[] { 0.5f, 0.5f });
+        netDiag.Step(new float[] { 0.5f, 0.5f });
+        Assert.NotEqual(netSparse.Step(new float[] { 0.5f, 0.5f })[0], netDiag.Step(new float[] { 0.5f, 0.5f })[0]);
+    }
 }
 
 public class NeuromorphicConv1DNetworkTests
@@ -371,7 +405,8 @@ public class NeuromorphicRecurrentPersistenceTests
         };
         net.TrainSequence(inputs, targets);
         
-        // Get predictions before save
+        // Get predictions before save (reset state so comparison with freshly loaded network is fair)
+        net.ResetState();
         var testInput = new float[] { 0.2f, 0.3f, 0.4f };
         var predBefore = net.Step(testInput);
         

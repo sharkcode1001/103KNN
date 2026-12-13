@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using _103KNN.Neuromorphic.Core;
 using _103KNN.Neuromorphic.Training;
 using Xunit;
 using Xunit.Abstractions;
@@ -32,7 +33,15 @@ public class BaselineBehaviorTests(ITestOutputHelper output)
     [Fact]
     public void TrainStep_ReducesMse_OnXorDataset()
     {
-        var net = new NeuromorphicTrainableNetwork(CreateXorTopology(), seed: 103);
+        var legacyBaselineConfig = new CognitiveConfig
+        {
+            BaseThreshold = 0.25f,
+            MembraneDecay = 0.90f,
+            LateralInhibitionFactor = 0.05f,
+            ThresholdAdaptationRate = 0.02f,
+            TimeWindow = 1.0f
+        };
+        var net = new NeuromorphicTrainableNetwork(CreateXorTopology(), config: legacyBaselineConfig, seed: 103);
         float[][] inputs = [[0f, 0f], [0f, 1f], [1f, 0f], [1f, 1f]];
         float[][] targets = [[0f], [1f], [1f], [0f]];
 
@@ -51,7 +60,15 @@ public class BaselineBehaviorTests(ITestOutputHelper output)
     [Fact]
     public void Persistence_SaveAndLoad_PreservesPredictionsAndMinMaxScales()
     {
-        var net = new NeuromorphicTrainableNetwork(CreateXorTopology(), seed: 103);
+        var legacyBaselineConfig = new CognitiveConfig
+        {
+            BaseThreshold = 0.25f,
+            MembraneDecay = 0.90f,
+            LateralInhibitionFactor = 0.05f,
+            ThresholdAdaptationRate = 0.02f,
+            TimeWindow = 1.0f
+        };
+        var net = new NeuromorphicTrainableNetwork(CreateXorTopology(), config: legacyBaselineConfig, seed: 103);
         float[][] inputs = [[0f, 0f], [0f, 1f], [1f, 0f], [1f, 1f]];
         float[][] targets = [[0f], [1f], [1f], [0f]];
         for (int i = 0; i < 40; i++)
@@ -89,7 +106,15 @@ public class BaselineBehaviorTests(ITestOutputHelper output)
     [Fact]
     public void NumericalReference_MatchesMasterBaseline()
     {
-        var net = new NeuromorphicTrainableNetwork(CreateXorTopology(), seed: 103);
+        var legacyBaselineConfig = new CognitiveConfig
+        {
+            BaseThreshold = 0.25f,
+            MembraneDecay = 0.90f,
+            LateralInhibitionFactor = 0.05f,
+            ThresholdAdaptationRate = 0.02f,
+            TimeWindow = 1.0f
+        };
+        var net = new NeuromorphicTrainableNetwork(CreateXorTopology(), config: legacyBaselineConfig, seed: 103);
         float initPred = net.Predict([0.25f, 0.75f])[0];
         long initSpikes = net.LastSpikesProcessed;
 
@@ -98,7 +123,7 @@ public class BaselineBehaviorTests(ITestOutputHelper output)
 
         float mse50 = 0f;
         for (int epoch = 0; epoch < 50; epoch++)
-            mse50 = net.TrainStep(inputs, targets, learningRate: 0.01f);
+            mse50 = net.TrainStep(inputs, targets, learningRate: 0.01f, stdpRate: 0.002f);
         long trainSpikes = net.LastSpikesProcessed;
         float finalPred = net.Predict([1f, 0f])[0];
 

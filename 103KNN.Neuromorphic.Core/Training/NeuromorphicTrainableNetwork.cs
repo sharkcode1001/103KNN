@@ -79,15 +79,8 @@ public partial class NeuromorphicFeedforwardNetwork : IDisposable
                 throw new ArgumentException($"Incompatibilidad de dimensiones entre capa {i - 1} (TargetSize={maps[i - 1].TargetSize}) y capa {i} (SourceSize={maps[i].SourceSize}).", nameof(maps));
         }
 
-        Maps = maps;
-        _config = config ?? new CognitiveConfig
-        {
-            BaseThreshold = 0.25f,
-            MembraneDecay = 0.90f,
-            LateralInhibitionFactor = 0.05f,
-            ThresholdAdaptationRate = 0.02f,
-            TimeWindow = 1.0f
-        };
+        Maps = new List<NeuromorphicLayerMap>(maps).AsReadOnly();
+        _config = config ?? new CognitiveConfig();
         ValidateConfig(_config);
 
         var rng = new Random(seed);

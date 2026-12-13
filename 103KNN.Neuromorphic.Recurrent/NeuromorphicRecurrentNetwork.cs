@@ -55,14 +55,7 @@ public int InputSize => _inputSize;
         _hiddenSize = hiddenSize;
         _outputSize = outputSize;
 
-        _config = config ?? new CognitiveConfig
-        {
-            BaseThreshold = 0.25f,
-            MembraneDecay = 0.90f,
-            LateralInhibitionFactor = 0.05f,
-            ThresholdAdaptationRate = 0.02f,
-            TimeWindow = 1.0f
-        };
+        _config = config ?? new CognitiveConfig();
 
         // Build backbone: input -> hidden -> output
         var maps = new List<NeuromorphicLayerMap>
@@ -78,26 +71,44 @@ public int InputSize => _inputSize;
         _recurrentConnections = new List<RecurrentConnection>();
 
         var rng = new Random(seed + 1);
-        int totalPossible = hiddenSize * hiddenSize;
-        int targetCount = (int)(totalPossible * recurrentSparsity);
-
         var allConnections = new List<(int, int)>();
-        for (int i = 0; i < hiddenSize; i++)
-            for (int j = 0; j < hiddenSize; j++)
-                if (i != j) // No self-connections by default
-                    allConnections.Add((i, j));
-
-        // Shuffle and take sparse subset
-        for (int i = allConnections.Count - 1; i > 0; i--)
+        if (recurrenceType == RecurrenceType.Full)
         {
-            int j = rng.Next(i + 1);
-            (allConnections[i], allConnections[j]) = (allConnections[j], allConnections[i]);
+            for (int i = 0; i < hiddenSize; i++)
+                for (int j = 0; j < hiddenSize; j++)
+                    allConnections.Add((i, j));
+        }
+        else if (recurrenceType == RecurrenceType.OutputFeedback)
+        {
+            for (int i = 0; i < hiddenSize; i++)
+                allConnections.Add((i, i));
+        }
+        else
+        {
+            for (int i = 0; i < hiddenSize; i++)
+                for (int j = 0; j < hiddenSize; j++)
+                    if (i != j)
+                        allConnections.Add((i, j));
         }
 
+        int targetCount = recurrenceType == RecurrenceType.Sparse
+            ? Math.Max(1, (int)(hiddenSize * hiddenSize * Math.Clamp(recurrentSparsity, 0.01f, 1f)))
+            : allConnections.Count;
+
+        if (recurrenceType == RecurrenceType.Sparse)
+        {
+            for (int i = allConnections.Count - 1; i > 0; i--)
+            {
+                int j = rng.Next(i + 1);
+                (allConnections[i], allConnections[j]) = (allConnections[j], allConnections[i]);
+            }
+        }
+
+        float scale = MathF.Sqrt(1.0f / hiddenSize);
         for (int i = 0; i < Math.Min(targetCount, allConnections.Count); i++)
         {
             var (src, dst) = allConnections[i];
-            float weight = (float)((rng.NextDouble() * 2.0 - 1.0) * MathF.Sqrt(2.0f / hiddenSize));
+            float weight = (float)((rng.NextDouble() * 2.0 - 1.0) * scale);
             _recurrentConnections.Add(new RecurrentConnection(src, dst, weight));
         }
     }
@@ -123,21 +134,19 @@ public int InputSize => _inputSize;
 
     private void UpdateHiddenState(float[] hiddenActivations)
     {
-        // Apply recurrent connections: h_new = h + W_rec * h
-        for (int i = 0; i < _hiddenSize; i++)
-        {
-            _hiddenState[i] = hiddenActivations[i];
-        }
+        // Double-buffered recurrence: h_t = tanh(decay * (ff_t + W_rec * h_{t-1}))
+        var nextState = new float[_hiddenSize];
+        Array.Copy(hiddenActivations, nextState, _hiddenSize);
 
         foreach (var conn in _recurrentConnections)
         {
-            _hiddenState[conn.Target] += conn.Weight * _hiddenState[conn.Source];
+            nextState[conn.Target] += conn.Weight * _hiddenState[conn.Source];
         }
 
-        // Apply decay
+        float decay = _config.MembraneDecay;
         for (int i = 0; i < _hiddenSize; i++)
         {
-            _hiddenState[i] *= _config.MembraneDecay;
+            _hiddenState[i] = MathF.Tanh(nextState[i] * decay);
         }
     }
 

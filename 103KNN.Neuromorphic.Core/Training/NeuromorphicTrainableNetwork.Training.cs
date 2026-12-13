@@ -6,9 +6,18 @@ using System.Threading.Tasks;
 
 namespace _103KNN.Neuromorphic.Training;
 
+public enum NeuromorphicLossType
+{
+    Mse = 0,
+    BinaryCrossEntropy = 1
+}
+
 public partial class NeuromorphicFeedforwardNetwork
 {
-    public float TrainStep(float[][] batchInputs, float[][] batchTargets, float learningRate = 0.005f, float stdpRate = 0.002f)
+    public float TrainStep(float[][] batchInputs, float[][] batchTargets, float learningRate = 0.005f, float stdpRate = 0f)
+        => TrainStep(batchInputs, batchTargets, NeuromorphicLossType.Mse, learningRate, stdpRate);
+
+    public float TrainStep(float[][] batchInputs, float[][] batchTargets, NeuromorphicLossType lossType, float learningRate = 0.005f, float stdpRate = 0f)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batchInputs);
@@ -42,7 +51,7 @@ public partial class NeuromorphicFeedforwardNetwork
         EnterWriteLockSafe();
         try
         {
-            return TrainStepCore(batchInputs, batchTargets, learningRate, stdpRate);
+            return TrainStepCore(batchInputs, batchTargets, lossType, learningRate, stdpRate);
         }
         finally
         {
@@ -50,7 +59,7 @@ public partial class NeuromorphicFeedforwardNetwork
         }
     }
 
-    private float TrainStepCore(float[][] batchInputs, float[][] batchTargets, float learningRate, float stdpRate)
+    private float TrainStepCore(float[][] batchInputs, float[][] batchTargets, NeuromorphicLossType lossType, float learningRate, float stdpRate)
     {
         int batchSize = batchInputs.Length;
         int layerCount = _layers.Count;
@@ -61,7 +70,7 @@ public partial class NeuromorphicFeedforwardNetwork
         {
             Parallel.For(0, batchSize, b =>
             {
-                ProcessSample(batchInputs[b], batchTargets[b], stdpRate, _scratchLocal.Value!);
+                ProcessSample(batchInputs[b], batchTargets[b], lossType, stdpRate, _scratchLocal.Value!);
             });
         }
         else
@@ -69,7 +78,7 @@ public partial class NeuromorphicFeedforwardNetwork
             var scratch = _scratchLocal.Value!;
             for (int b = 0; b < batchSize; b++)
             {
-                ProcessSample(batchInputs[b], batchTargets[b], stdpRate, scratch);
+                ProcessSample(batchInputs[b], batchTargets[b], lossType, stdpRate, scratch);
             }
         }
 
@@ -198,7 +207,7 @@ public partial class NeuromorphicFeedforwardNetwork
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void ProcessSample(float[] input, float[] target, float stdpRate, ThreadScratch scratch)
+    private void ProcessSample(float[] input, float[] target, NeuromorphicLossType lossType, float stdpRate, ThreadScratch scratch)
     {
         long spikes = ForwardFast(input, scratch, out var sampleMetrics);
         scratch.SpikesSum += spikes;
@@ -213,10 +222,20 @@ public partial class NeuromorphicFeedforwardNetwork
         float[] delta = scratch.DeltaBuffers[layerCount];
         for (int k = 0; k < outDim; k++)
         {
-            float err = pred[k] - target[k];
-            scratch.MseSum += err * err;
-            float sig = Math.Clamp((pred[k] + 0.1f) / 1.2f, 1e-4f, 1.0f - 1e-4f);
-            delta[k] = (2.0f * err / outDim) * (1.2f * sig * (1.0f - sig));
+            if (lossType == NeuromorphicLossType.BinaryCrossEntropy)
+            {
+                float p = Math.Clamp(pred[k], 1e-6f, 1.0f - 1e-6f);
+                float y = Math.Clamp(target[k], 0.0f, 1.0f);
+                scratch.MseSum += -(y * MathF.Log(p) + (1.0f - y) * MathF.Log(1.0f - p));
+                delta[k] = (p - y) / outDim;
+            }
+            else
+            {
+                float err = pred[k] - target[k];
+                scratch.MseSum += err * err;
+                float sig = Math.Clamp((pred[k] + 0.1f) / 1.2f, 1e-4f, 1.0f - 1e-4f);
+                delta[k] = (2.0f * err / outDim) * (1.2f * sig * (1.0f - sig));
+            }
         }
 
         int vecLen = Vector<float>.Count;

@@ -48,7 +48,8 @@ public sealed class CognitiveConfig
     public float MembraneDecay { get; init; } = 0.90f;
 
     /// <summary>
-    /// Coeficiente de inhibición lateral aplicado a neuronas vecinas/competidoras.
+    /// Coeficiente de inhibición lateral aplicado a neuronas vecinas/competidoras
+    /// en <c>SpikeSynapticLayer</c> y <c>CausalSpikeRecurrentLayer</c> (no usado en <c>NeuromorphicFeedforwardNetwork</c>).
     /// </summary>
     public float LateralInhibitionFactor { get; init; } = 0.15f;
 
@@ -63,12 +64,14 @@ public sealed class CognitiveConfig
     public float ThresholdDecay { get; init; } = 0.95f;
 
     /// <summary>
-    /// Número máximo de pasos temporales para deliberación profunda (System 2).
+    /// Número máximo de pasos temporales para deliberación profunda (System 2) en <c>NeuromorphicReasoner</c>
+    /// (no usado en <c>NeuromorphicFeedforwardNetwork</c>).
     /// </summary>
     public int MaxDeliberationSteps { get; init; } = 25;
 
     /// <summary>
-    /// Margen relativo de disparo para activar salida temprana (System 1 - Fast Thinking).
+    /// Umbral mínimo de confianza para activar salida temprana (System 1 - Fast Thinking) en <c>NeuromorphicReasoner</c>
+    /// (no usado en <c>NeuromorphicFeedforwardNetwork</c>).
     /// </summary>
     public float EarlyExitConfidenceThreshold { get; init; } = 0.75f;
 

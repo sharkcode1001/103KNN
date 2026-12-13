@@ -379,74 +379,111 @@ public sealed class NeuromorphicReservoirNetwork : IDisposable
         {
             int n = states.Length;
             int d = _inputSize;
+            int aug = d + 1; // +1 for intercept (bias)
             int m = _outputSize;
 
-            // X^T X + λI
-            var XTX = new float[d][];
-            for (int i = 0; i < d; i++)
+            if (n == 0)
             {
-                XTX[i] = new float[d];
-                XTX[i][i] = lambda;
+                _weights.AsSpan().Fill(0f);
+                _biases.AsSpan().Fill(0f);
+                return;
             }
 
-            var XTY = new float[m][];
-            for (int o = 0; o < m; o++) XTY[o] = new float[d];
+            // Build normal equations in double precision: X^T X + diag(lambda, ..., lambda, 1e-12)
+            var XTX = new double[aug][];
+            for (int i = 0; i < aug; i++)
+            {
+                XTX[i] = new double[aug];
+                XTX[i][i] = (i < d) ? Math.Max((double)lambda, 1e-12) : 1e-12;
+            }
+
+            var XTY = new double[m][];
+            for (int o = 0; o < m; o++) XTY[o] = new double[aug];
 
             for (int t = 0; t < n; t++)
             {
                 var x = states[t];
                 var y = targets[t];
-                
+
                 for (int i = 0; i < d; i++)
                 {
+                    double xi = x[i];
                     for (int j = 0; j < d; j++)
-                        XTX[i][j] += x[i] * x[j];
-                    
+                        XTX[i][j] += xi * x[j];
+                    XTX[i][d] += xi;
+
                     for (int o = 0; o < m; o++)
-                        XTY[o][i] += y[o] * x[i];
+                        XTY[o][i] += (double)y[o] * xi;
                 }
+
+                XTX[d][d] += 1.0;
+                for (int o = 0; o < m; o++)
+                    XTY[o][d] += y[o];
             }
 
-            // Solve for each output dimension using Cholesky
+            for (int i = 0; i < d; i++)
+                XTX[d][i] = XTX[i][d];
+
+            double[][] L = FactorCholeskyWithJitter(XTX, aug);
+
             for (int o = 0; o < m; o++)
             {
-                var w = SolveCholesky(XTX, XTY[o]);
+                var w = SolveCholeskyFactored(L, XTY[o], aug);
                 for (int i = 0; i < d; i++)
-                    _weights[o * d + i] = w[i];
+                    _weights[o * d + i] = (float)w[i];
+                _biases[o] = (float)w[d];
             }
-
-            _biases.AsSpan().Fill(0f); // Simplified - could also learn bias
         }
 
-        private float[] SolveCholesky(float[][] A, float[] b)
+        private static double[][] FactorCholeskyWithJitter(double[][] A, int n)
         {
-            int n = A.Length;
-            var L = new float[n][];
-            for (int i = 0; i < n; i++)
+            double jitter = 0.0;
+            for (int attempt = 0; attempt < 8; attempt++)
             {
-                L[i] = new float[n];
-                for (int j = 0; j <= i; j++)
+                var L = new double[n][];
+                bool ok = true;
+                for (int i = 0; i < n && ok; i++)
                 {
-                    float sum = A[i][j];
-                    for (int k = 0; k < j; k++) sum -= L[i][k] * L[j][k];
-                    L[i][j] = (i == j) ? MathF.Sqrt(Math.Max(sum, 1e-6f)) : sum / L[j][j];
+                    L[i] = new double[n];
+                    for (int j = 0; j <= i; j++)
+                    {
+                        double sum = A[i][j] + (i == j ? jitter : 0.0);
+                        for (int k = 0; k < j; k++) sum -= L[i][k] * L[j][k];
+                        if (i == j)
+                        {
+                            if (!(sum > 1e-14))
+                            {
+                                ok = false;
+                                break;
+                            }
+                            L[i][j] = Math.Sqrt(sum);
+                        }
+                        else
+                        {
+                            L[i][j] = sum / L[j][j];
+                        }
+                    }
                 }
+                if (ok) return L;
+                jitter = (jitter == 0.0) ? 1e-10 : jitter * 100.0;
             }
+            throw new InvalidOperationException("No se pudo factorizar la matriz normal de Ridge Regression.");
+        }
 
-            // Forward substitution: Ly = b
-            var y = new float[n];
+        private static double[] SolveCholeskyFactored(double[][] L, double[] b, int n)
+        {
+            var y = new double[n];
             for (int i = 0; i < n; i++)
             {
-                float sum = b[i];
+                double sum = b[i];
                 for (int k = 0; k < i; k++) sum -= L[i][k] * y[k];
                 y[i] = sum / L[i][i];
             }
 
-            // Back substitution: L^T x = y
-            var x = new float[n];
+            var x = new double[n];
             for (int i = n - 1; i >= 0; i--)
             {
-                float sum = y[i];
+                double sum = y[i];
                 for (int k = i + 1; k < n; k++) sum -= L[k][i] * x[k];
                 x[i] = sum / L[i][i];
             }

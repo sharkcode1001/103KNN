@@ -121,7 +121,24 @@ public static class NeuromorphicReservoirPersistence
             : baseFilePath + ".json";
 
         var json = JsonSerializer.Serialize(pkg, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(jsonPath, json);
+        WriteAllTextAtomic(jsonPath, json);
+    }
+
+    private static void WriteAllTextAtomic(string path, string content)
+    {
+        string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? ".";
+        Directory.CreateDirectory(dir);
+        string tmpPath = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tmpPath, content);
+            File.Move(tmpPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmpPath))
+                File.Delete(tmpPath);
+        }
     }
 
     public static NeuromorphicReservoirNetwork Load(string baseFilePath)

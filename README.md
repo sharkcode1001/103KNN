@@ -57,7 +57,7 @@ Tested on a non-linear 8-input, 4-output sinusoidal regression dataset (`240` sa
 | **Nowral (Static)** | 0.002571 | 4,000 | 5,082.1 ms | 1.27 ms | 173.0 µs | 544 | Fastest (did not reach target) |
 
 - **7.3× faster single-sample inference** than `Nowral` and **5.0× faster** than `NewNow` (~42,300 inferences/sec on CPU).
-- **15.5× fewer operations** per sample (`35` sparse spike events vs. `544` dense operations).
+- **Sparse event activity:** `35` spike events per sample (vs. `544` dense synaptic connections in `NewNow`/`Nowral`).
 - **Only architecture** to reach the target `MSE <= 0.0001` on this non-linear task.
 - *(Note: This table reflects a standalone 3-architecture run at `max 4,000` epochs; see [docs/PAPER_EN.md](docs/PAPER_EN.md) for full 6- and 8-architecture runs including `FastTree`, `FastForest`, `Standard MLP`, and `ResNet-Tabular` at `3,000` and `2,000` epochs.)*
 
@@ -67,7 +67,7 @@ Tested on a non-linear 8-input, 4-output sinusoidal regression dataset (`240` sa
 
 - **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.2`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
   - `103KNN.Neuromorphic.Core/` — Core pure-C# neuromorphic engine (`NeuromorphicFeedforwardNetwork`, `NeuromorphicTrainableNetwork`, `NeuromorphicModelPersistence`, `CognitiveLifNeuron`, `TimeToFirstSpikeEncoder`, `StdpSynapticTrainer`, plus cognitive `Reasoning/`, `Associative/`, and `Text/` modules).
-  - `103KNN.Neuromorphic.Recurrent/` — Recurrent SNN (`NeuromorphicRecurrentNetwork`, `NeuromorphicRecurrentBPTT`) with truncated BPTT and surrogate gradients.
+  - `103KNN.Neuromorphic.Recurrent/` — Recurrent SNN (`NeuromorphicRecurrentNetwork`, `NeuromorphicRecurrentBPTT`, experimental: readout + finite-difference recurrent training).
   - `103KNN.Neuromorphic.Convolutional/` — Sparse 1D & 2D Convolutional SNN (`NeuromorphicConv1DNetwork`, `NeuromorphicConv2DNetwork`).
   - `103KNN.Neuromorphic.Reservoir/` — Liquid State Machine / Echo State Network (`NeuromorphicReservoirNetwork`) with Ridge Regression and online RLS readout learning.
   - `103KNN.Neuromorphic.Tasks/` — Task-specific network factories (`NeuromorphicTasks`: Anomaly Detection, Forecasting, Keyword Spotting, Gesture Classification, Tabular Classification, Regression, Edge Classifier).
