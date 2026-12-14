@@ -142,11 +142,9 @@ public partial class NeuromorphicFeedforwardNetwork
             var layer = _layers[l];
             float[] gwArr = _totalGradW[l];
             float[] gbArr = _totalGradB[l];
-            float[] wArr = layer.Weights;
+            float[] wArr = layer.RawWeights;
             float[] mArr = layer.AdamM;
             float[] vArr = layer.AdamV;
-            bool[] maskArr = layer.Mask;
-            bool full = layer.IsFullyConnected;
 
             for (int j = 0; j < layer.OutputDim; j++)
             {
@@ -159,7 +157,7 @@ public partial class NeuromorphicFeedforwardNetwork
             }
 
             int totalW = wArr.Length;
-            if (full && Vector.IsHardwareAccelerated && totalW >= vecLen)
+            if (Vector.IsHardwareAccelerated && totalW >= vecLen)
             {
                 var vInvBatch = new Vector<float>(invBatch);
                 var vB1 = new Vector<float>(beta1);
@@ -193,7 +191,6 @@ public partial class NeuromorphicFeedforwardNetwork
             {
                 for (int idx = 0; idx < totalW; idx++)
                 {
-                    if (!full && !maskArr[idx]) continue;
                     float gw = gwArr[idx] * invBatch;
                     mArr[idx] = beta1 * mArr[idx] + (1f - beta1) * gw;
                     vArr[idx] = beta2 * vArr[idx] + (1f - beta2) * gw * gw;
@@ -252,9 +249,10 @@ public partial class NeuromorphicFeedforwardNetwork
             float[] nextTimes = scratch.LayerSpikeTimes[l + 1];
             float[] gw = scratch.GradW[l];
             float[] gb = scratch.GradB[l];
-            float[] wArr = layer.Weights;
-            bool[] maskArr = layer.Mask;
+            float[] wArr = layer.RawWeights;
             bool full = layer.IsFullyConnected;
+            int[]? rowOffsets = layer.RowOffsets;
+            int[]? colIndices = layer.ColIndices;
 
             float[] prevDelta = scratch.DeltaBuffers[l];
             if (l > 0) Array.Clear(prevDelta);
@@ -263,41 +261,66 @@ public partial class NeuromorphicFeedforwardNetwork
             {
                 float dJ = delta[j];
                 gb[j] += dJ;
-                int rowOffset = j * inDim;
 
-                if (full && stdpRate <= 0f && Vector.IsHardwareAccelerated && inDim >= vecLen)
+                if (full)
                 {
-                    var vDj = new Vector<float>(dJ);
-                    int i = 0;
-                    for (; i <= inDim - vecLen; i += vecLen)
+                    int rowOffset = j * inDim;
+                    if (stdpRate <= 0f && Vector.IsHardwareAccelerated && inDim >= vecLen)
                     {
-                        var vAct = new Vector<float>(prevAct, i);
-                        var vGw = new Vector<float>(gw, rowOffset + i) + vDj * vAct;
-                        vGw.CopyTo(gw, rowOffset + i);
-
-                        if (l > 0)
+                        var vDj = new Vector<float>(dJ);
+                        int i = 0;
+                        for (; i <= inDim - vecLen; i += vecLen)
                         {
-                            var vPd = new Vector<float>(prevDelta, i) + vDj * new Vector<float>(wArr, rowOffset + i);
-                            vPd.CopyTo(prevDelta, i);
+                            var vAct = new Vector<float>(prevAct, i);
+                            var vGw = new Vector<float>(gw, rowOffset + i) + vDj * vAct;
+                            vGw.CopyTo(gw, rowOffset + i);
+
+                            if (l > 0)
+                            {
+                                var vPd = new Vector<float>(prevDelta, i) + vDj * new Vector<float>(wArr, rowOffset + i);
+                                vPd.CopyTo(prevDelta, i);
+                            }
+                        }
+                        for (; i < inDim; i++)
+                        {
+                            int idx = rowOffset + i;
+                            gw[idx] += dJ * prevAct[i];
+                            if (l > 0) prevDelta[i] += dJ * wArr[idx];
                         }
                     }
-                    for (; i < inDim; i++)
+                    else
                     {
-                        int idx = rowOffset + i;
-                        gw[idx] += dJ * prevAct[i];
-                        if (l > 0) prevDelta[i] += dJ * wArr[idx];
+                        float tPost = nextTimes[j];
+                        bool hasPost = stdpRate > 0f && !float.IsPositiveInfinity(tPost);
+
+                        for (int i = 0; i < inDim; i++)
+                        {
+                            int idx = rowOffset + i;
+                            float g = dJ * prevAct[i];
+                            if (hasPost && !float.IsPositiveInfinity(prevTimes[i]))
+                            {
+                                float dt = tPost - prevTimes[i];
+                                if (dt > 0f)
+                                    g *= 1.0f + stdpRate * MathF.Exp(-dt / 0.25f);
+                                else if (dt < 0f && _config.EnableStdpDepression)
+                                    g *= MathF.Max(0.1f, 1.0f - stdpRate * 0.5f * MathF.Exp(dt / 0.25f));
+                            }
+
+                            gw[idx] += g;
+                            if (l > 0) prevDelta[i] += dJ * wArr[idx];
+                        }
                     }
                 }
                 else
                 {
+                    int rStart = rowOffsets![j];
+                    int rEnd = rowOffsets[j + 1];
                     float tPost = nextTimes[j];
                     bool hasPost = stdpRate > 0f && !float.IsPositiveInfinity(tPost);
 
-                    for (int i = 0; i < inDim; i++)
+                    for (int r = rStart; r < rEnd; r++)
                     {
-                        int idx = rowOffset + i;
-                        if (!full && !maskArr[idx]) continue;
-
+                        int i = colIndices![r];
                         float g = dJ * prevAct[i];
                         if (hasPost && !float.IsPositiveInfinity(prevTimes[i]))
                         {
@@ -308,8 +331,8 @@ public partial class NeuromorphicFeedforwardNetwork
                                 g *= MathF.Max(0.1f, 1.0f - stdpRate * 0.5f * MathF.Exp(dt / 0.25f));
                         }
 
-                        gw[idx] += g;
-                        if (l > 0) prevDelta[i] += dJ * wArr[idx];
+                        gw[r] += g;
+                        if (l > 0) prevDelta[i] += dJ * wArr[r];
                     }
                 }
             }

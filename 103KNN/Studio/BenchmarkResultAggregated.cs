@@ -23,6 +23,8 @@ public sealed class BenchmarkResultAggregated
     public long MeanSynapticOps { get; set; }
     public long MeanPeakWorkingSetMB { get; set; }
     public long MeanPeakManagedMB { get; set; }
+    public long MeanActiveSynapses { get; set; }
+    public double MeanModelSizeKb { get; set; }
     public List<BenchmarkResultItem> RawRuns { get; set; } = new();
     public string Status { get; set; } = "";
     public bool IsNeuromorphic { get; set; }
@@ -34,6 +36,7 @@ public sealed class BenchmarkResultAggregated
     public string MeanInferenceDisplay => $"{MeanInferenceUs:F1} ± {StdInferenceUs:F1} µs";
     public string MeanPureInferenceDisplay => $"{MeanPureInferenceUs:F1} ± {StdPureInferenceUs:F1} µs";
     public string MemoryDisplay => $"{MeanPeakWorkingSetMB} MB (WS) / {MeanPeakManagedMB} MB (Managed)";
+    public string ModelSizeDisplay => $"{MeanModelSizeKb:F1} KB";
     public string OpsDisplay => IsNeuromorphic
         ? $"LIF:{MeanLifFired:N0} | Ev:{MeanPropagatedEvents:N0} | Syn:{MeanSynapticOps:N0}"
         : $"{OpsOrSpikes:N0}";

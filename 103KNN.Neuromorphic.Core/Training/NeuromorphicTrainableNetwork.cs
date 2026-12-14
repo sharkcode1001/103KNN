@@ -17,6 +17,10 @@ public partial class NeuromorphicFeedforwardNetwork : IDisposable
     private readonly ThreadLocal<ThreadScratch> _scratchLocal;
     private readonly float[][] _totalGradW;
     private readonly float[][] _totalGradB;
+    private const int DecayLutSize = 1024;
+    private readonly float[] _decayLut;
+    private readonly float[] _threshDecayLut;
+    private readonly float _lutInvStep;
     private readonly ReaderWriterLockSlim _rwLock = new(LockRecursionPolicy.NoRecursion);
     private readonly object _lifecycleLock = new();
     private int _activeOperations;
@@ -93,11 +97,33 @@ public partial class NeuromorphicFeedforwardNetwork : IDisposable
         _totalGradB = new float[_layers.Count][];
         for (int l = 0; l < _layers.Count; l++)
         {
-            _totalGradW[l] = new float[_layers[l].OutputDim * _layers[l].InputDim];
+            _totalGradW[l] = new float[_layers[l].ActiveConnectionCount];
             _totalGradB[l] = new float[_layers[l].OutputDim];
         }
 
         _scratchLocal = new ThreadLocal<ThreadScratch>(() => new ThreadScratch(_layers), trackAllValues: true);
+
+        _lutInvStep = DecayLutSize / _config.TimeWindow;
+        _decayLut = BuildDecayLut(_config.MembraneDecay, _config.TimeWindow);
+        _threshDecayLut = BuildDecayLut(_config.ThresholdDecay, _config.TimeWindow);
+    }
+
+    private static float[] BuildDecayLut(float decay, float timeWindow)
+    {
+        var lut = new float[DecayLutSize + 1];
+        if (decay >= 1f)
+        {
+            Array.Fill(lut, 1f);
+            return lut;
+        }
+        if (decay <= 0f)
+            return lut;
+
+        float logDecay = MathF.Log(decay);
+        float step = timeWindow / DecayLutSize;
+        for (int i = 0; i <= DecayLutSize; i++)
+            lut[i] = MathF.Exp(i * step * logDecay);
+        return lut;
     }
 
     private static void ValidateConfig(CognitiveConfig cfg)

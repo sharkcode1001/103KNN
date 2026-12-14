@@ -234,6 +234,12 @@ public class Program
 {
     public static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0].Equals("--pareto", StringComparison.OrdinalIgnoreCase))
+        {
+            BenchmarkRunnerApp.ParetoSuite.Run();
+            return;
+        }
+
         Console.WriteLine("=== 103KNN Neuromorphic Benchmarks ===");
         Console.WriteLine();
         

@@ -24,6 +24,43 @@ public partial class NeuromorphicFeedforwardNetwork
     public float[] Predict(ReadOnlySpan<float> input) => Predict(input, out _);
 
     /// <summary>
+    /// Ejecuta inferencia sin asignaciones en heap escribiendo el resultado directamente en <paramref name="destination"/>.
+    /// </summary>
+    public void Predict(ReadOnlySpan<float> input, Span<float> destination) => Predict(input, destination, out _);
+
+    /// <summary>
+    /// Ejecuta inferencia sin asignaciones en heap escribiendo el resultado directamente en <paramref name="destination"/>
+    /// y devolviendo las métricas independientes de esta llamada.
+    /// </summary>
+    public void Predict(ReadOnlySpan<float> input, Span<float> destination, out NeuromorphicInferenceMetrics metrics)
+    {
+        ThrowIfDisposed();
+        int expectedIn = _layers[0].InputDim;
+        int expectedOut = _layers[^1].OutputDim;
+        if (input.Length != expectedIn)
+            throw new ArgumentException($"Dimensión de entrada inválida: se esperaban {expectedIn} valores y se recibieron {input.Length}.", nameof(input));
+        if (destination.Length < expectedOut)
+            throw new ArgumentException($"El buffer de destino debe tener longitud >= {expectedOut}.", nameof(destination));
+        ValidateFiniteValues(input, nameof(input));
+
+        EnterReadLockSafe();
+        try
+        {
+            var scratch = _scratchLocal.Value!;
+            long spikes = ForwardFast(input, scratch, out metrics);
+            Interlocked.Exchange(ref _lastSpikesProcessed, spikes);
+            Interlocked.Exchange(ref _lastLifFiredCount, metrics.LifFiredCount);
+            Interlocked.Exchange(ref _lastPropagatedEventCount, metrics.PropagatedEventCount);
+            Interlocked.Exchange(ref _lastSynapticOpsCount, metrics.SynapticOpsCount);
+            scratch.LayerActs[_layers.Count].AsSpan().CopyTo(destination);
+        }
+        finally
+        {
+            ExitReadLockSafe();
+        }
+    }
+
+    /// <summary>
     /// Ejecuta inferencia devolviendo las métricas independientes de esta llamada concreta.
     /// </summary>
     public float[] Predict(ReadOnlySpan<float> input, out NeuromorphicInferenceMetrics metrics)
@@ -122,10 +159,17 @@ public partial class NeuromorphicFeedforwardNetwork
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float ComputeTimeDecay(float dt, float decay, float logDecay)
+    private static float ComputeTimeDecay(float dt, float decay, float logDecay, float[] lut, float invStep, float timeWindow)
     {
         if (dt <= 0f || decay >= 1f) return 1f;
         if (decay <= 0f) return 0f;
+        if (dt < timeWindow)
+        {
+            float fIdx = dt * invStep;
+            int idx = (int)fIdx;
+            float frac = fIdx - idx;
+            return lut[idx] + frac * (lut[idx + 1] - lut[idx]);
+        }
         return MathF.Exp(dt * logDecay);
     }
 
@@ -222,6 +266,9 @@ public partial class NeuromorphicFeedforwardNetwork
         float adaptRate = _config.ThresholdAdaptationRate;
         float logDecay = decay > 0f ? MathF.Log(decay) : float.NegativeInfinity;
         float logThreshDecay = threshDecay > 0f ? MathF.Log(threshDecay) : float.NegativeInfinity;
+        float[] decayLut = _decayLut;
+        float[] threshLut = _threshDecayLut;
+        float lutInvStep = _lutInvStep;
         bool strictSpiking = _config.ExecutionMode == NeuromorphicExecutionMode.StrictSpiking;
 
         for (int l = 0; l < layerCount; l++)
@@ -238,14 +285,12 @@ public partial class NeuromorphicFeedforwardNetwork
             float[] thresholds = scratch.NeuronThreshold[l];
             float[] lastTimes = scratch.NeuronLastTimestamp[l];
             bool[] fired = scratch.NeuronFired[l];
-            float[] wArr = layer.Weights;
             float[]? wTArr = layer.WeightsT;
             int vecLen = Vector<float>.Count;
             bool useSimdDense = wTArr != null && Vector.IsHardwareAccelerated && outDim >= vecLen;
 
             Array.Clear(net);
             Array.Clear(voltages);
-            Array.Clear(lastTimes);
             Array.Clear(fired);
             for (int j = 0; j < outDim; j++)
             {
@@ -275,6 +320,36 @@ public partial class NeuromorphicFeedforwardNetwork
                         net[j] += wTArr![rowT + j] * val;
                 }
             }
+            else if (useSimdDense)
+            {
+                for (int s = 0; s < currentSpikeCount; s++)
+                {
+                    var sp = currentSpikes[s];
+                    int pre = sp.FeatureIndex;
+                    if ((uint)pre >= (uint)inDim) continue;
+
+                    float val = currentValues[pre];
+                    float decayedVal = val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
+                    synapticOpsCount += outDim;
+                    int rowT = pre * outDim;
+                    var vVal = new Vector<float>(val);
+                    var vDec = new Vector<float>(decayedVal);
+
+                    int j = 0;
+                    for (; j <= outDim - vecLen; j += vecLen)
+                    {
+                        var vW = new Vector<float>(wTArr!, rowT + j);
+                        (new Vector<float>(net, j) + vW * vVal).CopyTo(net, j);
+                        (new Vector<float>(voltages, j) + vW * vDec).CopyTo(voltages, j);
+                    }
+                    for (; j < outDim; j++)
+                    {
+                        float w = wTArr![rowT + j];
+                        net[j] += w * val;
+                        voltages[j] += w * decayedVal;
+                    }
+                }
+            }
             else if (wTArr != null)
             {
                 for (int s = 0; s < currentSpikeCount; s++)
@@ -284,46 +359,27 @@ public partial class NeuromorphicFeedforwardNetwork
                     if ((uint)pre >= (uint)inDim) continue;
 
                     float val = currentValues[pre];
+                    float decayedVal = isOutputLayer
+                        ? 0f
+                        : val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
                     synapticOpsCount += outDim;
                     int rowT = pre * outDim;
-                    float spTime = sp.Timestamp;
 
                     for (int j = 0; j < outDim; j++)
                     {
-                        float current = wTArr[rowT + j] * val;
-                        net[j] += current;
-
+                        float w = wTArr[rowT + j];
+                        net[j] += w * val;
                         if (!isOutputLayer)
-                        {
-                            float dt = spTime - lastTimes[j];
-                            if (dt > 0f)
-                            {
-                                voltages[j] *= ComputeTimeDecay(dt, decay, logDecay);
-                                thresholds[j] = baseThresh + (thresholds[j] - baseThresh) * ComputeTimeDecay(dt, threshDecay, logThreshDecay);
-                                lastTimes[j] = spTime;
-                            }
-
-                            float v = voltages[j] + current;
-                            if (v >= thresholds[j])
-                            {
-                                if (!fired[j])
-                                {
-                                    fired[j] = true;
-                                    times[j] = spTime;
-                                }
-                                voltages[j] = 0.0f;
-                                thresholds[j] += adaptRate;
-                            }
-                            else
-                            {
-                                voltages[j] = v;
-                            }
-                        }
+                            voltages[j] += w * decayedVal;
                     }
                 }
             }
             else
             {
+                int[] fOffsets = layer.ForwardOffsets!;
+                int[] fTargets = layer.ForwardTargets!;
+                float[] fWeights = layer.ForwardWeights!;
+
                 for (int s = 0; s < currentSpikeCount; s++)
                 {
                     var sp = currentSpikes[s];
@@ -331,40 +387,26 @@ public partial class NeuromorphicFeedforwardNetwork
                     if ((uint)pre >= (uint)inDim) continue;
 
                     float val = currentValues[pre];
-                    int[] targets = layer.ConnectedTargets[pre];
-                    synapticOpsCount += targets.Length;
+                    float decayedVal = isOutputLayer
+                        ? 0f
+                        : val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
+                    int fStart = fOffsets[pre];
+                    int fEnd = fOffsets[pre + 1];
+                    synapticOpsCount += (fEnd - fStart);
 
-                    for (int tIdx = 0; tIdx < targets.Length; tIdx++)
+                    if (isOutputLayer)
                     {
-                        int j = targets[tIdx];
-                        float current = wArr[j * inDim + pre] * val;
-                        net[j] += current;
-
-                        if (!isOutputLayer)
+                        for (int k = fStart; k < fEnd; k++)
+                            net[fTargets[k]] += fWeights[k] * val;
+                    }
+                    else
+                    {
+                        for (int k = fStart; k < fEnd; k++)
                         {
-                            float dt = sp.Timestamp - lastTimes[j];
-                            if (dt > 0f)
-                            {
-                                voltages[j] *= ComputeTimeDecay(dt, decay, logDecay);
-                                thresholds[j] = baseThresh + (thresholds[j] - baseThresh) * ComputeTimeDecay(dt, threshDecay, logThreshDecay);
-                                lastTimes[j] = sp.Timestamp;
-                            }
-
-                            float v = voltages[j] + current;
-                            if (v >= thresholds[j])
-                            {
-                                if (!fired[j])
-                                {
-                                    fired[j] = true;
-                                    times[j] = sp.Timestamp;
-                                }
-                                voltages[j] = 0.0f;
-                                thresholds[j] += adaptRate;
-                            }
-                            else
-                            {
-                                voltages[j] = v;
-                            }
+                            int j = fTargets[k];
+                            float w = fWeights[k];
+                            net[j] += w * val;
+                            voltages[j] += w * decayedVal;
                         }
                     }
                 }
@@ -385,17 +427,11 @@ public partial class NeuromorphicFeedforwardNetwork
                 }
                 else
                 {
-                    float dtEnd = timeWindow - lastTimes[j];
-                    float endLeak = dtEnd > 0f ? ComputeTimeDecay(dtEnd, decay, logDecay) : 1.0f;
-                    float v = (voltages[j] * endLeak) + layer.Biases[j];
-                    if (v >= thresholds[j] && !fired[j])
+                    float v = voltages[j] + layer.Biases[j];
+                    if (v >= thresholds[j])
                     {
                         fired[j] = true;
-                        times[j] = timeWindow;
-                    }
-
-                    if (fired[j])
-                    {
+                        times[j] = timeWindow * Math.Clamp(thresholds[j] / MathF.Max(v, thresholds[j]), 0f, 1f);
                         totalSpikes++;
                         lifFiredCount++;
                     }

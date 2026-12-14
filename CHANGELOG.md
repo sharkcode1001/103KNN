@@ -5,6 +5,15 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-alpha.4] - 2026-12-13
+
+### Changed
+- **Per-neuron vectorized LIF integrator (`ForwardFast`)**: Reformulated hidden-layer temporal decay to evaluate `val * decay^(T - t_i)` once per presynaptic spike and accumulate `net`/`voltages` via `Vector<float>` SIMD (dense) or branchless CSR (sparse), replacing per-synapse `MathF.Exp` and `dt` branching. Hidden spike timestamps `times[j]` are now derived from end-of-window membrane excess (`timeWindow * threshold / max(v, threshold)`), which slightly alters STDP timing trajectories during training while preserving inference behavior.
+- **Compact CSR sparse storage & binary persistence (`.103k`)**: Sparse layers now allocate `RawWeights`, `AdamM`, `AdamV`, and `GradW` sized strictly to `ActiveConnectionCount`; added `SaveBinary`, `SaveBinaryCheckpoint`, and `LoadBinary` (with optional `int8` quantization).
+- **Zero-allocation inference API**: Added `Predict(ReadOnlySpan<float> input, Span<float> destination)` overloads.
+
+---
+
 ## [1.0.1-alpha.2] - 2026-12-07
 
 ### Fixed

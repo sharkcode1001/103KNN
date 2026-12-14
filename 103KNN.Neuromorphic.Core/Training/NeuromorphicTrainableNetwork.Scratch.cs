@@ -47,9 +47,8 @@ public partial class NeuromorphicFeedforwardNetwork
 
             for (int l = 0; l < count; l++)
             {
-                int inD = layers[l].InputDim;
                 int outD = layers[l].OutputDim;
-                GradW[l] = new float[outD * inD];
+                GradW[l] = new float[layers[l].ActiveConnectionCount];
                 GradB[l] = new float[outD];
                 LayerActs[l + 1] = new float[outD];
                 LayerNets[l] = new float[outD];

@@ -12,11 +12,11 @@ public static class BenchmarkExporter
     public static string ToCsv(IEnumerable<BenchmarkResultAggregated> results)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Architecture,MeanTrainMSE,StdTrainMSE,MeanTestMSE,StdTestMSE,MeanEpochs,StdEpochs,MeanTotalMs,StdTotalMs,MeanInferenceUs,StdInferenceUs,MeanPureInferenceUs,StdPureInferenceUs,OpsOrSpikes,MeanLifFired,MeanPropagatedEvents,MeanSynapticOps,MeanPeakWorkingSetMB,MeanPeakManagedMB,Status");
+        sb.AppendLine("Architecture,MeanTrainMSE,StdTrainMSE,MeanTestMSE,StdTestMSE,MeanEpochs,StdEpochs,MeanTotalMs,StdTotalMs,MeanInferenceUs,StdInferenceUs,MeanPureInferenceUs,StdPureInferenceUs,OpsOrSpikes,MeanLifFired,MeanPropagatedEvents,MeanSynapticOps,MeanActiveSynapses,MeanModelSizeKB,MeanPeakWorkingSetMB,MeanPeakManagedMB,Status");
         
         foreach (var r in results)
         {
-            sb.AppendLine($"{EscapeCsv(r.Architecture)},{r.MeanTrainMse:F8},{r.StdTrainMse:F8},{r.MeanTestMse:F8},{r.StdTestMse:F8},{r.MeanEpochs:F2},{r.StdEpochs:F2},{r.MeanTotalMs:F2},{r.StdTotalMs:F2},{r.MeanInferenceUs:F2},{r.StdInferenceUs:F2},{r.MeanPureInferenceUs:F2},{r.StdPureInferenceUs:F2},{r.OpsOrSpikes},{r.MeanLifFired},{r.MeanPropagatedEvents},{r.MeanSynapticOps},{r.MeanPeakWorkingSetMB},{r.MeanPeakManagedMB},{EscapeCsv(r.Status)}");
+            sb.AppendLine($"{EscapeCsv(r.Architecture)},{r.MeanTrainMse:F8},{r.StdTrainMse:F8},{r.MeanTestMse:F8},{r.StdTestMse:F8},{r.MeanEpochs:F2},{r.StdEpochs:F2},{r.MeanTotalMs:F2},{r.StdTotalMs:F2},{r.MeanInferenceUs:F2},{r.StdInferenceUs:F2},{r.MeanPureInferenceUs:F2},{r.StdPureInferenceUs:F2},{r.OpsOrSpikes},{r.MeanLifFired},{r.MeanPropagatedEvents},{r.MeanSynapticOps},{r.MeanActiveSynapses},{r.MeanModelSizeKb:F2},{r.MeanPeakWorkingSetMB},{r.MeanPeakManagedMB},{EscapeCsv(r.Status)}");
         }
         return sb.ToString();
     }
@@ -64,12 +64,12 @@ public static class BenchmarkExporter
         sb.AppendLine("# 103KNN Neural Studio — Benchmark Report");
         sb.AppendLine($"- **Timestamp:** {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine();
-        sb.AppendLine("| Architecture | Train MSE (mean ± std) | Test MSE (mean ± std) | Epochs (mean ± std) | Total Time (mean ± std) | Infer Norm (mean ± std) | Pure Infer (mean ± std) | Memory (WS/Managed MB) | Ops / SNN Metrics | Result |");
-        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---|---|---|");
+        sb.AppendLine("| Architecture | Train MSE (mean ± std) | Test MSE (mean ± std) | Epochs (mean ± std) | Total Time (mean ± std) | Infer Norm (mean ± std) | Pure Infer (mean ± std) | Active Synapses | Model Size | Memory (WS/Managed MB) | Ops / SNN Metrics | Result |");
+        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|");
         
         foreach (var r in results)
         {
-            sb.AppendLine($"| {r.Architecture} | {r.MeanTrainMse:F6} ± {r.StdTrainMse:F6} | {r.MeanTestMse:F6} ± {r.StdTestMse:F6} | {r.MeanEpochs:F1} ± {r.StdEpochs:F1} | {r.MeanTotalMs:F1} ± {r.StdTotalMs:F1} ms | {r.MeanInferenceUs:F1} ± {r.StdInferenceUs:F1} µs | {r.MeanPureInferenceUs:F1} ± {r.StdPureInferenceUs:F1} µs | {r.MemoryDisplay} | {r.OpsDisplay} | {r.Status} |");
+            sb.AppendLine($"| {r.Architecture} | {r.MeanTrainMse:F6} ± {r.StdTrainMse:F6} | {r.MeanTestMse:F6} ± {r.StdTestMse:F6} | {r.MeanEpochs:F1} ± {r.StdEpochs:F1} | {r.MeanTotalMs:F1} ± {r.StdTotalMs:F1} ms | {r.MeanInferenceUs:F1} ± {r.StdInferenceUs:F1} µs | {r.MeanPureInferenceUs:F1} ± {r.StdPureInferenceUs:F1} µs | {r.MeanActiveSynapses:N0} | {r.ModelSizeDisplay} | {r.MemoryDisplay} | {r.OpsDisplay} | {r.Status} |");
         }
         
         sb.AppendLine();

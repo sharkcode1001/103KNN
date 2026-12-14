@@ -845,4 +845,277 @@ public class Alpha3CorrectnessFixesTests
 
         Assert.True(lastLoss < firstLoss * 0.25f, $"Expected significant loss drop, first={firstLoss}, last={lastLoss}");
     }
+
+    [Fact]
+    public void BinaryPersistence_DenseAndInt8_RoundTripAndShrinksFile()
+    {
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(64, 128),
+            new(128, 10)
+        };
+        var net = new NeuromorphicFeedforwardNetwork(maps, seed: 103);
+        var x = new float[64];
+        var y = new float[10];
+        for (int i = 0; i < x.Length; i++) x[i] = (i % 7) * 0.12f;
+        y[3] = 1f;
+        net.TrainStep(new[] { x }, new[] { y }, learningRate: 0.01f);
+
+        float[] expected = net.Predict(x);
+        string dir = Path.Combine(Path.GetTempPath(), $"103k_bin_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string jsonPath = Path.Combine(dir, "model.json");
+            string binPath = Path.Combine(dir, "model.103k");
+            string int8Path = Path.Combine(dir, "model_int8.103k");
+
+            NeuromorphicModelPersistence.Save(net, jsonPath);
+            NeuromorphicModelPersistence.SaveBinary(net, binPath);
+            NeuromorphicModelPersistence.SaveBinary(net, int8Path, quantizeInt8: true);
+
+            long jsonBytes = new FileInfo(jsonPath).Length;
+            long binBytes = new FileInfo(binPath).Length;
+            long int8Bytes = new FileInfo(int8Path).Length;
+
+            Assert.True(binBytes * 10 < jsonBytes, $"Expected binary ({binBytes}B) to be >10x smaller than JSON ({jsonBytes}B)");
+            Assert.True(int8Bytes * 3 < binBytes, $"Expected int8 ({int8Bytes}B) to be >3x smaller than float32 binary ({binBytes}B)");
+
+            using var loadedBin = NeuromorphicModelPersistence.LoadBinary(binPath);
+            float[] actualBin = loadedBin.Predict(x);
+            for (int k = 0; k < expected.Length; k++)
+                Assert.Equal(expected[k], actualBin[k], 6);
+
+            using var loadedInt8 = NeuromorphicModelPersistence.LoadBinary(int8Path);
+            float[] actualInt8 = loadedInt8.Predict(x);
+            for (int k = 0; k < expected.Length; k++)
+                Assert.True(MathF.Abs(expected[k] - actualInt8[k]) < 0.05f, $"Int8 diff too large at {k}: {expected[k]} vs {actualInt8[k]}");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void BinaryPersistence_SparseAndCheckpoint_RoundTrip()
+    {
+        var conns = new List<(int Source, int Target)> { (0, 0), (1, 1), (2, 0), (3, 1) };
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(4, 2, conns),
+            new(2, 1)
+        };
+        var net = new NeuromorphicFeedforwardNetwork(maps, seed: 7);
+        var bx = new[] { new float[] { 0.2f, 0.8f, 0.4f, 0.6f } };
+        var by = new[] { new float[] { 0.9f } };
+        net.TrainStep(bx, by, learningRate: 0.01f);
+
+        string path = Path.Combine(Path.GetTempPath(), $"103k_ckpt_{Guid.NewGuid():N}.103k");
+        try
+        {
+            NeuromorphicModelPersistence.SaveBinaryCheckpoint(net, path);
+            using var loaded = NeuromorphicModelPersistence.LoadBinary(path);
+
+            Assert.False(loaded.Layers[0].IsFullyConnected);
+            Assert.Equal(net.Predict(bx[0])[0], loaded.Predict(bx[0])[0], 6);
+
+            float lossOrig = net.TrainStep(bx, by, learningRate: 0.01f);
+            float lossLoaded = loaded.TrainStep(bx, by, learningRate: 0.01f);
+            Assert.Equal(lossOrig, lossLoaded, 6);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void SparseLayer_UsesCompactCsrStorageAndTrainsCorrectly()
+    {
+        var rng = new Random(103);
+        var conns = new List<(int Source, int Target)>();
+        for (int s = 0; s < 100; s++)
+            for (int t = 0; t < 10; t++)
+                conns.Add((s, (s * 7 + t * 11) % 100));
+
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(100, 100, conns),
+            new(100, 2)
+        };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 103);
+        var layer0 = net.Layers[0];
+
+        Assert.False(layer0.IsFullyConnected);
+        Assert.Equal(1000, layer0.ActiveConnectionCount);
+        Assert.Equal(1000, layer0.AdamM.Length);
+        Assert.Equal(1000, layer0.AdamV.Length);
+
+        var x0 = new float[100];
+        var x1 = new float[100];
+        for (int i = 0; i < 50; i++) x0[i] = 0.8f;
+        for (int i = 50; i < 100; i++) x1[i] = 0.8f;
+
+        var bx = new[] { x0, x1 };
+        var by = new[] { new float[] { 1f, 0f }, new float[] { 0f, 1f } };
+
+        float firstLoss = net.TrainStep(bx, by, learningRate: 0.01f);
+        float lastLoss = firstLoss;
+        for (int ep = 0; ep < 30; ep++)
+            lastLoss = net.TrainStep(bx, by, learningRate: 0.01f);
+
+        Assert.True(lastLoss < firstLoss * 0.25f, $"Expected CSR sparse training to converge, first={firstLoss}, last={lastLoss}");
+        Assert.True(net.Predict(x0)[0] > net.Predict(x0)[1]);
+        Assert.True(net.Predict(x1)[1] > net.Predict(x1)[0]);
+    }
+
+    [Fact]
+    public void PerNeuronIntegrator_ZeroAllocPredictAndEquivalenceCheck()
+    {
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(16, 24),
+            new(24, 4)
+        };
+        var cfg = new _103KNN.Neuromorphic.Core.CognitiveConfig
+        {
+            BaseThreshold = 0.35f,
+            MembraneDecay = 0.90f,
+            ThresholdAdaptationRate = 0.20f,
+            ThresholdDecay = 0.95f,
+            TimeWindow = 1.0f,
+            ExecutionMode = _103KNN.Neuromorphic.Core.NeuromorphicExecutionMode.Hybrid,
+            EncodingMode = _103KNN.Neuromorphic.Core.TimeToFirstSpikeMode.GlobalScale,
+            GlobalEncodingScale = 1.0f
+        };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, cfg, seed: 103);
+
+        var rng = new Random(77);
+        var x = new float[16];
+        var dest = new float[4];
+
+        // Verify zero-alloc Predict(input, destination) matches Predict(input)
+        for (int s = 0; s < 50; s++)
+        {
+            for (int i = 0; i < 16; i++)
+                x[i] = rng.NextDouble() > 0.5 ? (float)rng.NextDouble() : 0f;
+
+            float[] allocPred = net.Predict(x);
+            net.Predict(x, dest);
+            for (int k = 0; k < 4; k++)
+                Assert.Equal(allocPred[k], dest[k], 7);
+        }
+
+        // Verify 0-byte heap allocation after warmup
+        net.Predict(x, dest);
+        long b0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 50; i++)
+            net.Predict(x, dest);
+        long b1 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0L, b1 - b0);
+
+        // Compare output against exact per-synapse MathF.Exp LIF reference (single hidden layer + output)
+        double maxAbsDiff = 0;
+        for (int s = 0; s < 100; s++)
+        {
+            for (int i = 0; i < 16; i++)
+                x[i] = rng.NextDouble() > 0.5 ? (float)rng.NextDouble() : 0f;
+
+            net.Predict(x, dest);
+            float[] refOut = ReferencePerSynapseExpForward(net, x);
+            for (int k = 0; k < 4; k++)
+                maxAbsDiff = Math.Max(maxAbsDiff, Math.Abs(dest[k] - refOut[k]));
+        }
+
+        // In Hybrid mode, hidden activations differ slightly only if LIF firing threshold flips near boundary;
+        // verify maxAbsDiff stays bounded (< 0.05) across 100 random inputs.
+        Assert.True(maxAbsDiff < 0.05, $"Unexpected inference divergence vs per-synapse Exp reference: maxAbsDiff={maxAbsDiff}");
+    }
+
+    private static float[] ReferencePerSynapseExpForward(NeuromorphicFeedforwardNetwork net, float[] input)
+    {
+        var cfg = net.Config;
+        float tw = cfg.TimeWindow;
+        float decay = cfg.MembraneDecay;
+        float threshDecay = cfg.ThresholdDecay;
+        float baseThresh = cfg.BaseThreshold;
+        float adapt = cfg.ThresholdAdaptationRate;
+        float logDecay = MathF.Log(decay);
+        float logThresh = MathF.Log(threshDecay);
+
+        var spikes = new List<(int Idx, float T)>();
+        for (int i = 0; i < input.Length; i++)
+            if (input[i] != 0f)
+                spikes.Add((i, tw * (1f - Math.Clamp(MathF.Abs(input[i]) / cfg.GlobalEncodingScale, 0f, 1f))));
+        spikes.Sort((a, b) => a.T.CompareTo(b.T));
+
+        float[] curVals = (float[])input.Clone();
+        for (int l = 0; l < net.Layers.Count; l++)
+        {
+            var (w, b, _, inD, outD) = net.GetLayerParams(l);
+            bool isOut = l == net.Layers.Count - 1;
+            var netSum = new float[outD];
+            var v = new float[outD];
+            var th = new float[outD];
+            var lastT = new float[outD];
+            var fired = new bool[outD];
+            var fireT = new float[outD];
+            Array.Fill(th, baseThresh);
+            Array.Fill(fireT, float.PositiveInfinity);
+
+            foreach (var sp in spikes)
+            {
+                float val = curVals[sp.Idx];
+                for (int j = 0; j < outD; j++)
+                {
+                    float cur = w[j * inD + sp.Idx] * val;
+                    netSum[j] += cur;
+                    if (!isOut)
+                    {
+                        float dt = sp.T - lastT[j];
+                        if (dt > 0f)
+                        {
+                            v[j] *= MathF.Exp(dt * logDecay);
+                            th[j] = baseThresh + (th[j] - baseThresh) * MathF.Exp(dt * logThresh);
+                            lastT[j] = sp.T;
+                        }
+                        float nv = v[j] + cur;
+                        if (nv >= th[j])
+                        {
+                            if (!fired[j]) { fired[j] = true; fireT[j] = sp.T; }
+                            v[j] = 0f;
+                            th[j] += adapt;
+                        }
+                        else v[j] = nv;
+                    }
+                }
+            }
+
+            var act = new float[outD];
+            var nextSpikes = new List<(int Idx, float T)>();
+            for (int j = 0; j < outD; j++)
+            {
+                float z = netSum[j] + b[j];
+                if (isOut)
+                {
+                    float sig = 1f / (1f + MathF.Exp(-Math.Clamp(z, -20f, 20f)));
+                    act[j] = 1.2f * sig - 0.1f;
+                }
+                else
+                {
+                    float dtEnd = tw - lastT[j];
+                    float nv = (v[j] * (dtEnd > 0f ? MathF.Exp(dtEnd * logDecay) : 1f)) + b[j];
+                    if (nv >= th[j] && !fired[j]) { fired[j] = true; fireT[j] = tw; }
+                    act[j] = fired[j] ? (z > 0f ? z : 0.1f * z) : (z > 0f ? 0.25f * z : 0.05f * z);
+                    if (MathF.Abs(act[j]) > 1e-4f)
+                        nextSpikes.Add((j, float.IsPositiveInfinity(fireT[j]) ? tw : fireT[j]));
+                }
+            }
+            nextSpikes.Sort((a, b) => a.T.CompareTo(b.T));
+            spikes = nextSpikes;
+            curVals = act;
+        }
+        return curVals;
+    }
 }

@@ -35,6 +35,7 @@ public int InputSize => _inputSize;
     public float[]? MaxOut { get; set; }
 
     internal List<RecurrentConnection> RecurrentConnections => _recurrentConnections;
+    public int RecurrentConnectionCount => _recurrentConnections.Count;
     internal NeuromorphicFeedforwardNetwork Backbone => _backbone;
     internal float[] HiddenState => _hiddenState;
     internal RecurrentAdamState? AdamState { get; set; }

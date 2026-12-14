@@ -601,6 +601,8 @@
                                     <DataGridTextColumn x:Name="ColBenchInference" Header="Infer (Norm)" Binding="{Binding InferenceDisplay}" Width="*"/>
                                     <DataGridTextColumn x:Name="ColBenchPureInference" Header="Pure Infer" Binding="{Binding PureInferenceDisplay}" Width="*"/>
                                     <DataGridTextColumn x:Name="ColBenchMemory" Header="Memory (WS/Managed)" Binding="{Binding MemoryDisplay}" Width="*"/>
+                                    <DataGridTextColumn x:Name="ColBenchSynapses" Header="Active Synapses" Binding="{Binding ActiveSynapsesDisplay}" Width="0.8*"/>
+                                    <DataGridTextColumn x:Name="ColBenchSize" Header="Model Size" Binding="{Binding ModelSizeDisplay}" Width="0.8*"/>
                                     <DataGridTextColumn x:Name="ColBenchOps" Header="Ops / SNN Metrics" Binding="{Binding OpsDisplay}" Width="1.4*"/>
                                     <DataGridTextColumn x:Name="ColBenchResult" Header="Result" Binding="{Binding Status}" Width="1.3*"/>
                             </DataGrid.Columns>

@@ -355,6 +355,55 @@ public sealed class ModelTrainerEngine : IDisposable
         return list.ToArray();
     }
 
+    public long GetActiveSynapseCount()
+    {
+        if (Architecture == NetworkArchitectureType.Neuromorphic && _neuroNet != null)
+        {
+            long sum = 0;
+            foreach (var l in _neuroNet.Layers)
+                sum += l.ActiveConnectionCount + l.OutputDim;
+            return sum;
+        }
+        if (Architecture == NetworkArchitectureType.NeuromorphicRecurrent && _neuroRecurrentNet != null)
+        {
+            long sum = _neuroRecurrentNet.RecurrentConnectionCount;
+            foreach (var m in _neuroRecurrentNet.Maps)
+                sum += m.Connections.Count + m.TargetSize;
+            return sum;
+        }
+        if (Architecture == NetworkArchitectureType.NeuromorphicReservoir && _neuroReservoirNet != null)
+        {
+            return (long)_neuroReservoirNet.ReservoirSize * _neuroReservoirNet.OutputSize + _neuroReservoirNet.OutputSize;
+        }
+        if (Architecture is NetworkArchitectureType.StandardMlp or NetworkArchitectureType.ResNetTabular)
+        {
+            var sizes = GetLayerSizes();
+            long sum = 0;
+            for (int i = 0; i < sizes.Length - 1; i++)
+                sum += (long)sizes[i] * sizes[i + 1] + sizes[i + 1];
+            return sum;
+        }
+        return Maps.Sum(m => (long)m.Connections.Count + m.TargetSize);
+    }
+
+    public double MeasureModelDiskKb()
+    {
+        if (Architecture == NetworkArchitectureType.Neuromorphic && _neuroNet != null)
+        {
+            string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"103k_sz_{Guid.NewGuid():N}.103k");
+            try
+            {
+                NeuromorphicModelPersistence.SaveBinary(_neuroNet, tmp, quantizeInt8: false, _minIn, _maxIn, _minOut, _maxOut);
+                return new System.IO.FileInfo(tmp).Length / 1024.0;
+            }
+            finally
+            {
+                if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp);
+            }
+        }
+        return GetActiveSynapseCount() * 4.0 / 1024.0;
+    }
+
     public void SetData(float[][] inputs, float[][] targets, bool normalize = true)
     {
         if (inputs.Length == 0 || targets.Length == 0) return;

@@ -1013,6 +1013,8 @@ public partial class MainWindow : Window
                         SynapticOpsCount = pureCount > 0 ? synSum / pureCount : 0,
                         PeakWorkingSetMB = benchEngine.PeakWorkingSetMB,
                         PeakManagedMB = benchEngine.PeakManagedMemoryMB,
+                        ActiveSynapses = benchEngine.GetActiveSynapseCount(),
+                        ModelSizeKb = benchEngine.MeasureModelDiskKb(),
                         OpsOrSpikes = benchEngine.LastOpsOrSpikes,
                         Status = benchEngine.CurrentMSE <= targetMse
                             ? (_isEnglish ? "Target reached" : "Objetivo alcanzado")
@@ -1094,9 +1096,13 @@ public partial class MainWindow : Window
             MeanSynapticOps = (long)Mean(runs.Select(r => (double)r.SynapticOpsCount)),
             MeanPeakWorkingSetMB = (long)Mean(runs.Select(r => (double)r.PeakWorkingSetMB)),
             MeanPeakManagedMB = (long)Mean(runs.Select(r => (double)r.PeakManagedMB)),
+            MeanActiveSynapses = (long)Mean(runs.Select(r => (double)r.ActiveSynapses)),
+            MeanModelSizeKb = Mean(runs.Select(r => r.ModelSizeKb)),
             RawRuns = runs,
             IsNeuromorphic = isNeuromorphic,
-            Status = runs.First().Status
+            Status = runs.All(r => r.Status == runs[0].Status)
+                ? runs[0].Status
+                : $"{runs.Count(r => r.FinalMse <= 0.005f)}/{runs.Count} target"
         };
     }
 
@@ -1119,6 +1125,8 @@ public partial class MainWindow : Window
             SynapticOpsCount = agg.MeanSynapticOps,
             PeakWorkingSetMB = agg.MeanPeakWorkingSetMB,
             PeakManagedMB = agg.MeanPeakManagedMB,
+            ActiveSynapses = agg.MeanActiveSynapses,
+            ModelSizeKb = agg.MeanModelSizeKb,
             OpsOrSpikes = agg.OpsOrSpikes,
             Status = agg.Status
         }).ToList();
