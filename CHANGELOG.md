@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Measured Trade-offs & Scope Notes
 - **Synthetic validation scope**: All `alpha.6` event benchmarks were measured on synthetic streams and constructed/trained tasks; real-world neuromorphic event datasets (e.g. N-MNIST / DVS Gesture) have not yet been evaluated.
-- **Adaptation cost vs retention**: Under 5-seed partial concept drift, eligibility traces improved stable-concept retention (`99.5%` vs `95.5%` without traces and `84.5%` with full `TrainEvents` retrain), at a higher per-update latency (`AdaptOnline` p50 `31.4 µs` with traces vs `17.8 µs` without traces).
+- **Adaptation trade-off (locality & retention vs step latency)**: Under 5-seed partial concept drift, eligibility traces buy **+4.0 points of stable-concept retention** (`95.5% → 99.5%`) for **+76% p50 latency** (`17.8 µs → 31.4 µs`). Per-sample `TrainEvents` retrain is **3.3× faster** (`9.5 µs` vs `31.4 µs`) with the same `99.5%` on the new concept, but forgets more (`84.5%` vs `99.5%` retention). Thus `AdaptOnline` is justified by locality and retention, not per-step speed.
+- **Multi-stream RAM savings (`FreezeTemporal`)**: With 1 stream, `FrozenEventModel + EventStreamState` (`941.5 KiB` dense / `215.4 KiB` sparse) uses virtually the same RAM as `NeuromorphicEventNetwork` (`944.9 KiB` / `218.9 KiB`). RAM savings come from sharing one immutable `FrozenEventModel` across $N$ concurrent streams (~49% dense / ~45% sparse with 2 streams; ~88% dense / ~80% sparse with 10 streams).
 - **Test suite**: All **87/87** unit tests pass in Release (`86/86` fast tests in `620 ms` + `HybridVsStrictGeneralizationTests` `1/1` in `1 m 41 s`).
 
 ---

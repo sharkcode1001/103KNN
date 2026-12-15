@@ -116,9 +116,12 @@ Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation
   - `Event-Aware CSR MLP` (zero-skip, 20%): **100.0% acc** | Global Avg `0.68 µs` | Burst-Only p95 `13.80 µs` | AvgSynOps `27.3`
   - **Early-Exit (`TryDecideEarly`, `margin=0.55`, 1,000 windows):** **100.0% acc** while consuming **`4.38 / 8.0`** events (`-45%`), `p95 = 0.40 µs`, `AvgSynOps = 2.9` (`0 B`).
 - **5-Seed Partial Concept Drift & Retention (Concept A stable + Concept B flipped `0→1`):**
-  - **3-Factor Online (`AdaptOnline` with traces):** Post-Drift B **`99.5%`**, Retention on A **`99.5%`**, `AdaptOnline` p50/p95 **`31.40 / 40.50 µs`**.
-  - **Ablation (No Eligibility Traces):** Post-Drift B `99.5%`, Retention on A `95.5%`, p50/p95 `17.80 / 22.10 µs` *(eligibility traces improve retention `95.5% → 99.5%` at the cost of higher adaptation latency `31.4 µs` vs `17.8 µs`)*.
-  - **Ablation (No 3rd Factor / Frozen):** `28.5%` / `0.0%` Post-Drift B. **Full `TrainEvents` Retrain:** `99.5%` B, `84.5%` Retention on A.
+  - **3-Factor Online (`AdaptOnline` with traces):** Post-Drift B **`99.5%`**, Retention on A **`99.5%`**, `AdaptOnline` p50/p95 `31.40 / 40.50 µs`.
+  - **Ablation (No Eligibility Traces):** Post-Drift B `99.5%`, Retention on A `95.5%`, p50/p95 `17.80 / 22.10 µs`.
+  - **Full `TrainEvents` Retrain:** Post-Drift B `99.5%`, Retention on A `84.5%`, p50/p95 `9.50 / 14.70 µs`.
+  - **Trade-off note:** Traces buy **+4.0 points of retention** (`95.5% → 99.5%`) for **+76% p50 cost** (`17.8 µs → 31.4 µs`), and `TrainEvents` is **3.3× faster** per sample with the same `99.5%` on the new concept (at lower retention `84.5%`); `AdaptOnline` is justified by locality and retention, not step cost.
+  - **Ablation (No 3rd Factor / Frozen):** `28.5%` / `0.0%` Post-Drift B.
+- **Multi-Stream Temporal Freeze (`FreezeTemporal`):** For 1 stream, `FrozenEventModel + EventStreamState` (`918.8 + 22.7 KiB` dense / `192.7 + 22.7 KiB` sparse) uses almost the same RAM as `NeuromorphicEventNetwork` (`944.9` / `218.9 KiB`); sharing one immutable `FrozenEventModel` across concurrent streams saves **~49% dense / ~45% sparse** with 2 streams and **~88% dense / ~80% sparse** with 10 streams.
 - **Temporal Identity Ablations (`TrainEvents`, 3–5 seeds):** Order-only `100.0% ± 0.0%` drops to `47.2%` (shuffled timestamps) and `50.0%` (equal canonical timestamps / no-state); Amplitude-only `100.0% ± 0.0%` drops to `50.0%` (`amp=1`).
 
 ### Known Limitations (Experimental)
