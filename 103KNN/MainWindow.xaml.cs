@@ -126,6 +126,7 @@ public partial class MainWindow : Window
         var allowed = new HashSet<NetworkArchitectureType>(BenchmarkSessionState.GetArchitecturesForSession(sessionType));
 
         ChkBenchNeuro.Visibility = allowed.Contains(NetworkArchitectureType.Neuromorphic) ? Visibility.Visible : Visibility.Collapsed;
+        ChkBenchPureSimdMlp.Visibility = allowed.Contains(NetworkArchitectureType.PureCSharpSimdMlp) ? Visibility.Visible : Visibility.Collapsed;
         ChkBenchNeuroRecurrent.Visibility = allowed.Contains(NetworkArchitectureType.NeuromorphicRecurrent) ? Visibility.Visible : Visibility.Collapsed;
         ChkBenchNeuroReservoir.Visibility = allowed.Contains(NetworkArchitectureType.NeuromorphicReservoir) ? Visibility.Visible : Visibility.Collapsed;
         ChkBenchStdMlp.Visibility = allowed.Contains(NetworkArchitectureType.StandardMlp) ? Visibility.Visible : Visibility.Collapsed;
@@ -451,6 +452,7 @@ public partial class MainWindow : Window
         NetworkArchitectureType.FastTree => "FastTree (GBDT)",
         NetworkArchitectureType.FastForest => "FastForest (RF)",
         NetworkArchitectureType.StandardMlp => "Standard MLP (PyTorch)",
+        NetworkArchitectureType.PureCSharpSimdMlp => "Pure C# SIMD/CSR MLP",
         NetworkArchitectureType.ResNetTabular => "ResNet-Tabular",
         NetworkArchitectureType.Lstm => "LSTM (Recurrent)",
         NetworkArchitectureType.NeuromorphicRecurrent => "103KNN Neuro (Recurrent)",
@@ -769,6 +771,7 @@ public partial class MainWindow : Window
         }
 
         TryAdd(ChkBenchNeuro, NetworkArchitectureType.Neuromorphic);
+        TryAdd(ChkBenchPureSimdMlp, NetworkArchitectureType.PureCSharpSimdMlp);
         TryAdd(ChkBenchNeuroRecurrent, NetworkArchitectureType.NeuromorphicRecurrent);
         TryAdd(ChkBenchNeuroReservoir, NetworkArchitectureType.NeuromorphicReservoir);
         TryAdd(ChkBenchStdMlp, NetworkArchitectureType.StandardMlp);
@@ -980,22 +983,44 @@ public partial class MainWindow : Window
                     {
                         for (int p = 0; p < 4; p++) benchEngine.PredictNormalized(normEval[p]);
                     }
-                    var pureSw = Stopwatch.StartNew();
-                    for (int i = 0; i < normEval.Length; i++)
+                    int pureReps = Math.Max(1, 400 / Math.Max(1, normEval.Length));
+                    long pureT0 = Stopwatch.GetTimestamp();
+                    for (int rep = 0; rep < pureReps; rep++)
                     {
-                        if (benchEngine.PredictNormalized(normEval[i]))
+                        for (int i = 0; i < normEval.Length; i++)
                         {
-                            pureCount++;
-                            if (arch == NetworkArchitectureType.Neuromorphic)
+                            if (benchEngine.PredictNormalized(normEval[i]))
                             {
-                                lifSum += benchEngine.LastLifFiredCount;
-                                evSum += benchEngine.LastPropagatedEventCount;
-                                synSum += benchEngine.LastSynapticOpsCount;
+                                pureCount++;
+                                if (arch == NetworkArchitectureType.Neuromorphic && rep == 0)
+                                {
+                                    lifSum += benchEngine.LastLifFiredCount;
+                                    evSum += benchEngine.LastPropagatedEventCount;
+                                    synSum += benchEngine.LastSynapticOpsCount;
+                                }
                             }
                         }
                     }
-                    pureSw.Stop();
-                    inferPureUs = pureCount > 0 ? pureSw.Elapsed.TotalMicroseconds / pureCount : 0;
+                    long pureT1 = Stopwatch.GetTimestamp();
+                    inferPureUs = pureCount > 0 ? ((pureT1 - pureT0) * 1_000_000.0 / Stopwatch.Frequency) / pureCount : 0;
+
+                    if (arch == NetworkArchitectureType.Neuromorphic)
+                    {
+                        using var frozenEval = benchEngine.CreateFrozenNeuromorphicEvaluator();
+                        if (frozenEval != null && normEval.Length > 0)
+                        {
+                            var fDest = new float[frozenEval.OutputDim];
+                            for (int w = 0; w < 20; w++) frozenEval.Predict(normEval[w % normEval.Length], fDest);
+                            long frT0 = Stopwatch.GetTimestamp();
+                            for (int rep = 0; rep < pureReps; rep++)
+                                for (int i = 0; i < normEval.Length; i++)
+                                    frozenEval.Predict(normEval[i], fDest);
+                            long frT1 = Stopwatch.GetTimestamp();
+                            double frozenUs = ((frT1 - frT0) * 1_000_000.0 / Stopwatch.Frequency) / (pureReps * normEval.Length);
+                            BenchmarkLog($"  [103KNN Frozen] Pure: {frozenUs:F2} µs/sample (vs Predict: {inferPureUs:F2} µs/sample)");
+                        }
+                    }
+                    int neuroSampleCount = Math.Max(1, normEval.Length);
 
                     var runItem = new BenchmarkResultItem
                     {
@@ -1008,9 +1033,9 @@ public partial class MainWindow : Window
                         InferenceUsPerSample = inferNormUs,
                         PureInferenceUsPerSample = inferPureUs,
                         IsNeuromorphic = arch == NetworkArchitectureType.Neuromorphic,
-                        LifFiredCount = pureCount > 0 ? lifSum / pureCount : 0,
-                        PropagatedEventCount = pureCount > 0 ? evSum / pureCount : 0,
-                        SynapticOpsCount = pureCount > 0 ? synSum / pureCount : 0,
+                        LifFiredCount = pureCount > 0 ? lifSum / neuroSampleCount : 0,
+                        PropagatedEventCount = pureCount > 0 ? evSum / neuroSampleCount : 0,
+                        SynapticOpsCount = pureCount > 0 ? synSum / neuroSampleCount : 0,
                         PeakWorkingSetMB = benchEngine.PeakWorkingSetMB,
                         PeakManagedMB = benchEngine.PeakManagedMemoryMB,
                         ActiveSynapses = benchEngine.GetActiveSynapseCount(),

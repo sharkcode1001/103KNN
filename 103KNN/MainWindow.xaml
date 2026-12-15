@@ -623,6 +623,7 @@
                                     <CheckBox x:Name="ChkBenchNeuro" Content="103KNN Neuromorphic (Feedforward)" IsChecked="True" Margin="0,0,0,6" FontWeight="Bold"/>
                                     <CheckBox x:Name="ChkBenchNeuroRecurrent" Content="103KNN Neuromorphic (Recurrent)" IsChecked="True" Margin="0,0,0,6" FontWeight="Bold" Visibility="Collapsed"/>
                                     <CheckBox x:Name="ChkBenchNeuroReservoir" Content="103KNN Neuromorphic (Reservoir LSM)" IsChecked="True" Margin="0,0,0,6" FontWeight="Bold" Visibility="Collapsed"/>
+                                    <CheckBox x:Name="ChkBenchPureSimdMlp" Content="Pure C# SIMD/CSR MLP" IsChecked="True" Margin="0,0,0,6"/>
                                     <CheckBox x:Name="ChkBenchStdMlp" Content="Standard MLP (PyTorch)" IsChecked="True" Margin="0,0,0,6"/>
                                     <CheckBox x:Name="ChkBenchResNet" Content="ResNet-Tabular (Skip)" IsChecked="False" Margin="0,0,0,6"/>
                                     <CheckBox x:Name="ChkBenchNowral" Content="Nowral (Static)" IsChecked="False" Margin="0,0,0,6"/>

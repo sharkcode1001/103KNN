@@ -55,6 +55,7 @@ public sealed class BenchmarkSessionState
         BenchmarkSessionType.FeedforwardNeural => new[]
         {
             NetworkArchitectureType.Neuromorphic,
+            NetworkArchitectureType.PureCSharpSimdMlp,
             NetworkArchitectureType.StandardMlp,
             NetworkArchitectureType.ResNetTabular,
             NetworkArchitectureType.Nowral,

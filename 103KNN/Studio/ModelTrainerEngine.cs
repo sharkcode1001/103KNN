@@ -46,6 +46,7 @@ public sealed class ModelTrainerEngine : IDisposable
     private NeuromorphicReservoirNetwork? _neuroReservoirNet;
     private TabularTreeEnsemble? _treeEnsemble;
     private StandardMlpNetwork? _stdMlpNet;
+    private PureCSharpSimdMlpNetwork? _pureMlpNet;
     private ResNetTabularNetwork? _resNetNet;
     private LstmTabularNetwork? _lstmNet;
     private int _seed = 103;
@@ -62,6 +63,7 @@ public sealed class ModelTrainerEngine : IDisposable
 
     private float[]? _minIn, _maxIn;
     private float[]? _minOut, _maxOut;
+    private float[]? _neuroPredScratch;
     private readonly Queue<float[]> _liquidPredictionBuffer = new();
     private readonly Queue<float[]> _lstmPredictionBuffer = new();
 
@@ -265,6 +267,11 @@ public sealed class ModelTrainerEngine : IDisposable
                 LastOpsOrSpikes = Maps.Sum(m => (long)m.SourceSize * m.TargetSize);
                 break;
 
+            case NetworkArchitectureType.PureCSharpSimdMlp:
+                _pureMlpNet = new PureCSharpSimdMlpNetwork(Maps, _seed);
+                LastOpsOrSpikes = _pureMlpNet.ParameterCount;
+                break;
+
             case NetworkArchitectureType.ResNetTabular:
                 torch.manual_seed(_seed);
                 int hiddenW = Maps.Count > 1 ? Maps[0].TargetSize : 32;
@@ -375,6 +382,8 @@ public sealed class ModelTrainerEngine : IDisposable
         {
             return (long)_neuroReservoirNet.ReservoirSize * _neuroReservoirNet.OutputSize + _neuroReservoirNet.OutputSize;
         }
+        if (Architecture == NetworkArchitectureType.PureCSharpSimdMlp && _pureMlpNet != null)
+            return _pureMlpNet.ParameterCount;
         if (Architecture is NetworkArchitectureType.StandardMlp or NetworkArchitectureType.ResNetTabular)
         {
             var sizes = GetLayerSizes();
@@ -603,6 +612,11 @@ public sealed class ModelTrainerEngine : IDisposable
         return input;
     }
 
+    public FrozenNeuromorphicNetwork? CreateFrozenNeuromorphicEvaluator()
+    {
+        return _neuroNet?.Freeze();
+    }
+
     public bool PredictNormalized(float[] normalizedInput)
     {
         if (Maps.Count == 0 || normalizedInput.Length != Maps[0].SourceSize) return false;
@@ -690,7 +704,11 @@ public sealed class ModelTrainerEngine : IDisposable
 
             case NetworkArchitectureType.Neuromorphic:
                 if (_neuroNet == null) { errorMsg = "Red Neuromórfica no inicializada."; return null; }
-                pred = _neuroNet.Predict(input, out var neuroMetrics);
+                int outD = _neuroNet.Layers[^1].OutputDim;
+                if (_neuroPredScratch == null || _neuroPredScratch.Length != outD)
+                    _neuroPredScratch = new float[outD];
+                _neuroNet.Predict(input, _neuroPredScratch, out var neuroMetrics);
+                pred = notifyProgress ? (float[])_neuroPredScratch.Clone() : _neuroPredScratch;
                 LastOpsOrSpikes = _neuroNet.LastSpikesProcessed;
                 LastLifFiredCount = neuroMetrics.LifFiredCount;
                 LastPropagatedEventCount = neuroMetrics.PropagatedEventCount;
@@ -714,6 +732,15 @@ public sealed class ModelTrainerEngine : IDisposable
             case NetworkArchitectureType.FastForest:
                 if (_treeEnsemble == null) { errorMsg = "Modelo tabular no inicializado."; return null; }
                 pred = _treeEnsemble.Predict(input);
+                break;
+
+            case NetworkArchitectureType.PureCSharpSimdMlp:
+                if (_pureMlpNet == null) { errorMsg = "Red Pure C# SIMD MLP no inicializada."; return null; }
+                int pOutD = Maps[^1].TargetSize;
+                if (_neuroPredScratch == null || _neuroPredScratch.Length != pOutD)
+                    _neuroPredScratch = new float[pOutD];
+                _pureMlpNet.PredictInto(input, _neuroPredScratch);
+                pred = notifyProgress ? (float[])_neuroPredScratch.Clone() : _neuroPredScratch;
                 break;
 
             case NetworkArchitectureType.StandardMlp:
@@ -883,6 +910,12 @@ public sealed class ModelTrainerEngine : IDisposable
             return;
         }
 
+        if (Architecture == NetworkArchitectureType.PureCSharpSimdMlp)
+        {
+            TrainPureSimdMlpLoop(targetError, maxEpochs, token);
+            return;
+        }
+
         if (Architecture == NetworkArchitectureType.StandardMlp || Architecture == NetworkArchitectureType.ResNetTabular)
         {
             TrainStandardTorchLoop(targetError, maxEpochs, token);
@@ -890,6 +923,43 @@ public sealed class ModelTrainerEngine : IDisposable
         }
 
         TrainNewNowLoop(targetError, maxEpochs, token);
+    }
+
+    private void TrainPureSimdMlpLoop(float targetError, long maxEpochs, CancellationToken token)
+    {
+        if (_pureMlpNet == null || _normInputs == null || _normTargets == null) return;
+        int numSamples = _normInputs.Length;
+        int batchSize = Math.Max(1, Math.Min(Settings.BatchSize, numSamples));
+        var rng = new Random(_seed);
+        int[] indices = Enumerable.Range(0, numSamples).ToArray();
+
+        while (!token.IsCancellationRequested)
+        {
+            float epochError = 0f;
+            int batches = 0;
+            for (int k = numSamples - 1; k > 0; k--)
+            {
+                int j = rng.Next(k + 1);
+                (indices[k], indices[j]) = (indices[j], indices[k]);
+            }
+            for (int b = 0; b < numSamples; b += batchSize)
+            {
+                int count = Math.Min(batchSize, numSamples - b);
+                var bx = new float[count][];
+                var by = new float[count][];
+                for (int i = 0; i < count; i++)
+                {
+                    bx[i] = _normInputs[indices[b + i]];
+                    by[i] = _normTargets[indices[b + i]];
+                }
+                epochError += _pureMlpNet.TrainBatch(bx, by, (float)Settings.LearningRate);
+                batches++;
+            }
+            CurrentEpoch++;
+            CurrentMSE = epochError / Math.Max(1, batches);
+            OnEpochCompleted?.Invoke((int)CurrentEpoch, CurrentMSE);
+            if (CurrentMSE <= targetError || (maxEpochs > 0 && CurrentEpoch >= maxEpochs)) break;
+        }
     }
 
     private void TrainStandardTorchLoop(float targetError, long maxEpochs, CancellationToken token)

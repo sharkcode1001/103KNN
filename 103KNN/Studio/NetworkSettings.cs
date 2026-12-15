@@ -17,7 +17,8 @@ public enum NetworkArchitectureType
     ResNetTabular = 7,
     Lstm = 8,
     NeuromorphicRecurrent = 9,
-    NeuromorphicReservoir = 10
+    NeuromorphicReservoir = 10,
+    PureCSharpSimdMlp = 11
 }
 
 public enum OptimizerType
