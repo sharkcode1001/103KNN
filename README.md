@@ -11,9 +11,9 @@
 
 ---
 
-> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.5`)**
+> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.6`)**
 >
-> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.5`).**
+> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.6`).**
 > They implement novel neuromorphic architectures under active development.
 >
 > - **API Stability**: Breaking changes may occur in minor versions (`1.0.x` → `1.1.x`)
@@ -46,9 +46,9 @@
 
 ---
 
-## Measured Benchmarks (`1.0.1-alpha.5`)
+## Measured Benchmarks (`1.0.1-alpha.6`)
 
-Reproducible C# benchmarks in `benchmarks/BenchmarkRunner` (`dotnet run -c Release --project benchmarks/BenchmarkRunner -- --pareto` and `--batch-size`), run on **Windows x64 (.NET 10.0, 8 logical CPU cores)**.
+Reproducible C# benchmarks in `benchmarks/BenchmarkRunner` (`dotnet run -c Release --project benchmarks/BenchmarkRunner -- --pareto`, `--batch-size`, and `--events`), run on **Windows x64 (.NET 10.0, 8 logical CPU cores)**.
 
 ### 1. Large Crossover (`784-256-128-10`, Single-Thread Interleaved A/B/A/B, `0 B/infer` across all rows)
 
@@ -106,15 +106,31 @@ Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation
 | 64 | 60.52 | **23.47** | 44.77 | 96.72 | 93.30 |
 | 256 | 48.11 | **24.21** | 31.13 | 238.67 | 271.09 |
 
+### 5. Lazy Graded-Event Engine (`--events`, Synthetic Stream & Ablation Benchmarks)
+
+*(Scope: all results below are measured on **synthetic event streams and tasks**, not yet on real-world event datasets such as N-MNIST or DVS Gesture.)*
+
+- **Silence + Sparse Burst Stream (`64-32-16-2 @ 20%`, 2,000 windows: 95% silence, 100 8-event bursts, `0 B/win`):**
+  - `103KNN` Lazy Event (`PredictEvents`): **99.0% acc** | Global Avg `0.35 µs` | Burst-Only p95 **`7.00 µs`** | AvgSynOps **`5.1`**
+  - `103KNN` Frozen Temporal (`FrozenEventModel`): **99.0% acc** | Global Avg **`0.34 µs`** | Burst-Only p95 **`7.00 µs`** | AvgSynOps **`5.1`**
+  - `Event-Aware CSR MLP` (zero-skip, 20%): **100.0% acc** | Global Avg `0.68 µs` | Burst-Only p95 `13.80 µs` | AvgSynOps `27.3`
+  - **Early-Exit (`TryDecideEarly`, `margin=0.55`, 1,000 windows):** **100.0% acc** while consuming **`4.38 / 8.0`** events (`-45%`), `p95 = 0.40 µs`, `AvgSynOps = 2.9` (`0 B`).
+- **5-Seed Partial Concept Drift & Retention (Concept A stable + Concept B flipped `0→1`):**
+  - **3-Factor Online (`AdaptOnline` with traces):** Post-Drift B **`99.5%`**, Retention on A **`99.5%`**, `AdaptOnline` p50/p95 **`31.40 / 40.50 µs`**.
+  - **Ablation (No Eligibility Traces):** Post-Drift B `99.5%`, Retention on A `95.5%`, p50/p95 `17.80 / 22.10 µs` *(eligibility traces improve retention `95.5% → 99.5%` at the cost of higher adaptation latency `31.4 µs` vs `17.8 µs`)*.
+  - **Ablation (No 3rd Factor / Frozen):** `28.5%` / `0.0%` Post-Drift B. **Full `TrainEvents` Retrain:** `99.5%` B, `84.5%` Retention on A.
+- **Temporal Identity Ablations (`TrainEvents`, 3–5 seeds):** Order-only `100.0% ± 0.0%` drops to `47.2%` (shuffled timestamps) and `50.0%` (equal canonical timestamps / no-state); Amplitude-only `100.0% ± 0.0%` drops to `50.0%` (`amp=1`).
+
 ### Known Limitations (Experimental)
+- **Event engine validation scope**: `NeuromorphicEventNetwork` / `FrozenEventModel` benchmarks are synthetic; real-world neuromorphic event datasets remain future work.
 - **Temporal benchmarks (`--temporal`)**: `BenchmarkRunner -- --temporal` includes real generated Mackey-Glass ($\tau=17$), NARMA-10, and Delayed XOR ($d=4, 14$) diagnostics. While `Recurrent` reaches `100%` on Delayed XOR `d=4`, **NARMA-10 (`NRMSE > 1`) and Delayed XOR `d=14` (`~50%`) are not yet solved**, Mackey-Glass 1-step does not beat Persistence, and Reservoir temporal defaults remain under investigation.
-- **Long generalization test suite**: `HybridVsStrictGeneralizationTests` is excluded from fast test runs (`--filter "FullyQualifiedName!~HybridVsStrictGeneralizationTests"`).
+- **Long generalization test suite**: `HybridVsStrictGeneralizationTests` passes in `1 m 41 s` (Release) and is excluded from fast test runs (`--filter "FullyQualifiedName!~HybridVsStrictGeneralizationTests"`).
 
 ---
 
 ## Solution Structure
 
-- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.5`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
+- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.6`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
   - `103KNN.Neuromorphic.Core/` — Core pure-C# neuromorphic engine (`NeuromorphicFeedforwardNetwork`, `NeuromorphicTrainableNetwork`, `NeuromorphicModelPersistence`, `CognitiveLifNeuron`, `TimeToFirstSpikeEncoder`, `StdpSynapticTrainer`, plus cognitive `Reasoning/`, `Associative/`, and `Text/` modules).
   - `103KNN.Neuromorphic.Recurrent/` — Recurrent SNN (`NeuromorphicRecurrentNetwork`, `NeuromorphicRecurrentBPTT`, experimental: readout + finite-difference recurrent training).
   - `103KNN.Neuromorphic.Convolutional/` — Sparse 1D & 2D Convolutional SNN (`NeuromorphicConv1DNetwork`, `NeuromorphicConv2DNetwork`).

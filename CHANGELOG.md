@@ -5,6 +5,25 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-alpha.6] - 2026-12-15
+
+### Added
+- **Lazy Graded-Event Engine (`NeuromorphicEventNetwork`, `GradedEvent`, `EventMetrics`)**:
+  - Persistent per-neuron lazy state (`Voltages`, `Thresholds`, `LastTimestamps`, `RefractoryUntil`) updated only on incoming events (`dt = t - t_last`), achieving `0.100 µs` silence cost (`0` hidden ops) and `0 B` heap allocations in `PredictEvents`.
+  - **`TryDecideEarly`**: event-by-event early exit returning `eventsConsumed` and `decisionTime` once output margin exceeds threshold (`0 B` allocs).
+  - **Activity budget & homeostasis**: `MaxHiddenEventsPerStep` + adaptive `ThresholdAdaptationRate` capping burst activity (`24.0` vs `54.5` mean / `64.0` p95 unbudgeted).
+  - **`TrainEvents`**: surrogate-gradient training sharing the exact lazy forward semantics of `PredictEvents`.
+  - **`AdaptOnline`**: 3-factor local plasticity (`pre × post × modulatory error`) with optional `EligibilityDecayRate` (`0 B` allocs after lazy trace initialization).
+  - **`FrozenEventModel` + `EventStreamState` (`FreezeTemporal()`) & `.103e` binary persistence**: immutable shared temporal model separated from per-stream state (`Snapshot` / `Restore` / `Reset`), thread-safe across distinct streams, and direct `FrozenEventModel.LoadBinary` without instantiating a trainable network.
+- **Event benchmark suite (`BenchmarkRunner -- --events`)**: synthetic silence/burst stream, margin sweep, 5-seed partial concept drift/retention, and identity ablations.
+
+### Measured Trade-offs & Scope Notes
+- **Synthetic validation scope**: All `alpha.6` event benchmarks were measured on synthetic streams and constructed/trained tasks; real-world neuromorphic event datasets (e.g. N-MNIST / DVS Gesture) have not yet been evaluated.
+- **Adaptation cost vs retention**: Under 5-seed partial concept drift, eligibility traces improved stable-concept retention (`99.5%` vs `95.5%` without traces and `84.5%` with full `TrainEvents` retrain), at a higher per-update latency (`AdaptOnline` p50 `31.4 µs` with traces vs `17.8 µs` without traces).
+- **Test suite**: All **87/87** unit tests pass in Release (`86/86` fast tests in `620 ms` + `HybridVsStrictGeneralizationTests` `1/1` in `1 m 41 s`).
+
+---
+
 ## [1.0.1-alpha.5] - 2026-12-15
 
 ### Added

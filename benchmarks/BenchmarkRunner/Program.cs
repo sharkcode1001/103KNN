@@ -249,6 +249,11 @@ public class Program
             BenchmarkRunnerApp.ParetoSuite.RunBatchAndSize();
             return;
         }
+        if (args.Length > 0 && args[0].Equals("--events", StringComparison.OrdinalIgnoreCase))
+        {
+            BenchmarkRunnerApp.EventBenchmarkSuite.Run();
+            return;
+        }
 
         Console.WriteLine("=== 103KNN Neuromorphic Benchmarks ===");
         Console.WriteLine();

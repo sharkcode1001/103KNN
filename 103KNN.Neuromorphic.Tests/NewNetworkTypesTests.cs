@@ -1538,4 +1538,311 @@ public class Alpha3CorrectnessFixesTests
         }
         Task.WaitAll(tasks);
     }
+
+    [Fact]
+    public void EventNetwork_SilenceIsZeroCost_ZeroAlloc_And_SnapshotRestores()
+    {
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(16, 12, new List<(int, int)> { (0, 0), (1, 0), (0, 1), (2, 1), (3, 2) }),
+            new(12, 2)
+        };
+        var cfg = new CognitiveConfig { BaseThreshold = 0.25f, MembraneDecay = 0.7f, TimeWindow = 1.0f };
+        using var net = new NeuromorphicEventNetwork(maps, cfg, refractoryPeriod: 0.02f, seed: 5);
+        var dest = new float[2];
+
+        // Warmup silence & active event
+        var ev = new[] { new GradedEvent(0, 0.1f, 0.8f, 1) };
+        net.PredictEvents(ev, dest, out _);
+        net.PredictEvents(ReadOnlySpan<GradedEvent>.Empty, dest, out _);
+
+        long a0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 50; i++)
+            net.PredictEvents(ReadOnlySpan<GradedEvent>.Empty, dest, out var mSilence);
+        long a1 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, a1 - a0);
+
+        net.PredictEvents(ReadOnlySpan<GradedEvent>.Empty, dest, out var silenceMetrics);
+        Assert.Equal(0, silenceMetrics.EventsProcessed);
+        Assert.Equal(0, silenceMetrics.SynapticOps);
+        Assert.Equal(0, silenceMetrics.NeuronsUpdated);
+
+        // Snapshot -> advance -> restore -> replay
+        var snap = net.SnapshotState();
+        var burst = new[] { new GradedEvent(0, 0.2f, 0.9f, 1), new GradedEvent(1, 0.4f, 0.7f, 1) };
+        var out1 = new float[2];
+        net.PredictEvents(burst, out1, out var m1);
+
+        net.RestoreState(snap);
+        var out2 = new float[2];
+        net.PredictEvents(burst, out2, out var m2);
+        Assert.Equal(out1[0], out2[0], 6);
+        Assert.Equal(out1[1], out2[1], 6);
+        Assert.Equal(m1.SynapticOps, m2.SynapticOps);
+    }
+
+    [Fact]
+    public void EventNetwork_DiscriminatesOrder_ABeforeB_Vs_BBeforeA()
+    {
+        // Construct a minimal 2->2->1 network sensitive to temporal decay & order:
+        // Hidden neuron 0 prefers A(0)->B(1) because A decays before B arrives, whereas B(1) has higher weight
+        var maps = new List<NeuromorphicLayerMap> { new(2, 2), new(2, 1) };
+        var cfg = new CognitiveConfig { BaseThreshold = 0.4f, MembraneDecay = 0.2f, TimeWindow = 1.0f };
+        using var net = new NeuromorphicEventNetwork(maps, cfg, refractoryPeriod: 0.0f, seed: 1);
+
+        // Layer 0: neuron 0 gets wA=0.8, wB=0.5; neuron 1 gets wA=0.2, wB=0.9
+        net.SetDenseWeights(0, new[] { 0.8f, 0.5f, 0.2f, 0.9f }, new[] { 0f, 0f });
+        net.SetDenseWeights(1, new[] { 1.0f, -1.0f }, new[] { 0f });
+
+        var outAB = new float[1];
+        var outBA = new float[1];
+
+        net.ResetState();
+        net.PredictEvents(new[] { new GradedEvent(0, 0.1f, 1.0f), new GradedEvent(1, 0.9f, 1.0f) }, outAB, out _);
+
+        net.ResetState();
+        net.PredictEvents(new[] { new GradedEvent(1, 0.1f, 1.0f), new GradedEvent(0, 0.9f, 1.0f) }, outBA, out _);
+
+        Assert.NotEqual(outAB[0], outBA[0], 3);
+    }
+
+    [Fact]
+    public void EventNetwork_TrainEvents_MatchesInferenceForward_And_Learns()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(4, 6), new(6, 2) };
+        var cfg = new CognitiveConfig { BaseThreshold = 0.25f, MembraneDecay = 0.6f, TimeWindow = 1.0f };
+        using var net = new NeuromorphicEventNetwork(maps, cfg, refractoryPeriod: 0.01f, seed: 11);
+
+        var seq = new[]
+        {
+            new GradedEvent(0, 0.1f, 0.9f, 1),
+            new GradedEvent(1, 0.4f, 0.8f, 1),
+            new GradedEvent(2, 0.7f, 0.5f, 1)
+        };
+        var target = new[] { 0.9f, 0.1f };
+        var pred = new float[2];
+
+        net.ResetState();
+        net.PredictEvents(seq, pred, out _);
+        float expectedMse = ((pred[0] - target[0]) * (pred[0] - target[0]) + (pred[1] - target[1]) * (pred[1] - target[1])) / 2f;
+
+        // TrainEvents(lr=0) must match PredictEvents MSE exactly
+        float zeroLrMse = net.TrainEvents(seq, target, learningRate: 0f, resetState: true);
+        Assert.Equal(expectedMse, zeroLrMse, 5);
+
+        float lossStart = net.TrainEvents(seq, target, learningRate: 0.05f, resetState: true);
+        float lossEnd = lossStart;
+        for (int ep = 0; ep < 30; ep++)
+            lossEnd = net.TrainEvents(seq, target, learningRate: 0.05f, resetState: true);
+        Assert.True(lossEnd < lossStart, $"Expected TrainEvents to reduce loss: {lossStart} -> {lossEnd}");
+
+        // Finite-difference gradient check on output layer bias
+        var maps1 = new List<NeuromorphicLayerMap> { new(2, 2) };
+        using var netGrad = new NeuromorphicEventNetwork(maps1, cfg, refractoryPeriod: 0f, seed: 5);
+        netGrad.SetDenseWeights(0, new[] { 0.4f, -0.2f, 0.1f, 0.5f }, new[] { 0.1f, -0.1f });
+        var evGrad = new[] { new GradedEvent(0, 0.1f, 0.8f, 1), new GradedEvent(1, 0.3f, 0.6f, 1) };
+        var tgtGrad = new[] { 0.8f, 0.2f };
+
+        const float eps = 1e-3f;
+        netGrad.SetBiases(0, new[] { 0.1f + eps, -0.1f });
+        float lPlus = netGrad.TrainEvents(evGrad, tgtGrad, learningRate: 0f, resetState: true);
+        netGrad.SetBiases(0, new[] { 0.1f - eps, -0.1f });
+        float lMinus = netGrad.TrainEvents(evGrad, tgtGrad, learningRate: 0f, resetState: true);
+        float numGradB0 = (lPlus - lMinus) / (2f * eps);
+
+        netGrad.SetBiases(0, new[] { 0.1f, -0.1f });
+        const float lrCheck = 0.01f;
+        _ = netGrad.TrainEvents(evGrad, tgtGrad, learningRate: lrCheck, resetState: true);
+        var snapAfter = netGrad.SnapshotState();
+        // Verify bias moved in opposite direction of numerical gradient
+        // (checked via loss reduction after single small step)
+        float lAfter = netGrad.TrainEvents(evGrad, tgtGrad, learningRate: 0f, resetState: true);
+        Assert.True(lAfter < (lPlus + lMinus) * 0.5f);
+        Assert.True(MathF.Abs(numGradB0) > 1e-4f);
+    }
+
+    [Fact]
+    public void EventNetwork_TryDecideEarly_And_ActivityBudget_Work_WithZeroAlloc()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(4, 8), new(8, 2) };
+        var cfg = new CognitiveConfig
+        {
+            BaseThreshold = 0.20f,
+            MembraneDecay = 0.8f,
+            ThresholdAdaptationRate = 0.10f,
+            TimeWindow = 1.0f
+        };
+        using var net = new NeuromorphicEventNetwork(maps, cfg, refractoryPeriod: 0.0f, seed: 3);
+        net.SetDenseWeights(1, new[]
+        {
+            2f, 2f, 2f, 2f, 0f, 0f, 0f, 0f,
+            -2f, -2f, -2f, -2f, 0f, 0f, 0f, 0f
+        }, new[] { 0f, 0f });
+
+        // Budget cap strictly limits hidden emissions
+        net.MaxHiddenEventsPerStep = 3;
+        var longStream = new GradedEvent[12];
+        for (int i = 0; i < 12; i++)
+            longStream[i] = new GradedEvent(i % 4, i * 0.05f, 1.0f, 1);
+
+        var dest = new float[2];
+        net.ResetState();
+        net.PredictEvents(longStream, dest, out var mCap);
+        Assert.True(mCap.HiddenEventsEmitted <= 3, $"Expected <= 3 hidden events, got {mCap.HiddenEventsEmitted}");
+
+        // Early exit stops before consuming all 12 events, with 0 B alloc after warmup
+        for (int w = 0; w < 10; w++)
+        {
+            net.ResetState();
+            net.TryDecideEarly(longStream, marginThreshold: 0.20f, dest, out _, out _, out _);
+        }
+
+        long a0 = GC.GetAllocatedBytesForCurrentThread();
+        net.ResetState();
+        bool decided = net.TryDecideEarly(longStream, marginThreshold: 0.20f, dest, out int consumed, out float decTime, out _);
+        long a1 = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal(0, a1 - a0);
+        Assert.True(decided);
+        Assert.True(consumed < longStream.Length, $"Expected early exit before {longStream.Length}, consumed {consumed}");
+        Assert.True(decTime < longStream[^1].Timestamp);
+    }
+
+    [Fact]
+    public void FrozenEventModel_MatchesOriginal_IsIsolated_And_ConcurrentZeroAlloc()
+    {
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(16, 12, new List<(int, int)> { (0, 0), (1, 0), (0, 1), (2, 1), (3, 2), (4, 3), (5, 4) }),
+            new(12, 2)
+        };
+        var cfg = new CognitiveConfig { BaseThreshold = 0.15f, MembraneDecay = 0.7f, TimeWindow = 1.0f };
+        using var net = new NeuromorphicEventNetwork(maps, cfg, refractoryPeriod: 0.01f, seed: 19);
+        var burst = new[]
+        {
+            new GradedEvent(0, 0.1f, 0.8f, 1),
+            new GradedEvent(1, 0.2f, 0.9f, 1),
+            new GradedEvent(3, 0.4f, 0.7f, 1)
+        };
+
+        var expected = new float[2];
+        net.ResetState();
+        net.PredictEvents(burst, expected, out var expM);
+
+        var frozenModel = net.FreezeTemporal();
+
+        // Mutate original network after FreezeTemporal: frozen model must be unaffected
+        net.TrainEvents(burst, new[] { 0.99f, 0.01f }, learningRate: 0.2f, resetState: true);
+
+        var state = frozenModel.CreateState();
+        var actual = new float[2];
+        frozenModel.PredictEvents(state, burst, actual, out var actM);
+        Assert.Equal(expected[0], actual[0], 6);
+        Assert.Equal(expected[1], actual[1], 6);
+        Assert.Equal(expM.SynapticOps, actM.SynapticOps);
+
+        // Concurrent threads sharing one FrozenEventModel with separate EventStreamState (0 B/call after warmup)
+        var tasks = new Task[4];
+        for (int t = 0; t < 4; t++)
+        {
+            tasks[t] = Task.Run(() =>
+            {
+                var st = frozenModel.CreateState();
+                var dest = new float[2];
+                for (int w = 0; w < 10; w++) { st.Reset(); frozenModel.PredictEvents(st, burst, dest, out _); }
+                long a0 = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 40; i++) { st.Reset(); frozenModel.PredictEvents(st, burst, dest, out _); }
+                long a1 = GC.GetAllocatedBytesForCurrentThread();
+                Assert.Equal(0, a1 - a0);
+                Assert.Equal(expected[0], dest[0], 6);
+                Assert.Equal(expected[1], dest[1], 6);
+            });
+        }
+        Task.WaitAll(tasks);
+    }
+
+    [Fact]
+    public void AdaptOnline_ThreeFactor_RecoversAfterLabelFlip()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(4, 6), new(6, 2) };
+        var cfg = new CognitiveConfig { BaseThreshold = 0.15f, MembraneDecay = 0.7f, TimeWindow = 1.0f };
+        using var net = new NeuromorphicEventNetwork(maps, cfg, refractoryPeriod: 0f, seed: 31);
+
+        var seq0 = new[] { new GradedEvent(0, 0.1f, 0.9f, 1), new GradedEvent(1, 0.2f, 0.9f, 1) };
+        var seq1 = new[] { new GradedEvent(2, 0.1f, 0.9f, 1), new GradedEvent(3, 0.2f, 0.9f, 1) };
+
+        for (int ep = 0; ep < 25; ep++)
+        {
+            net.AdaptOnline(seq0, new[] { 0.9f, 0.1f }, learningRate: 0.08f);
+            net.AdaptOnline(seq1, new[] { 0.1f, 0.9f }, learningRate: 0.08f);
+        }
+
+        // Flip labels (drift) and adapt online
+        for (int ep = 0; ep < 35; ep++)
+        {
+            net.AdaptOnline(seq0, new[] { 0.1f, 0.9f }, learningRate: 0.10f);
+            net.AdaptOnline(seq1, new[] { 0.9f, 0.1f }, learningRate: 0.10f);
+        }
+
+        var d0 = new float[2];
+        var d1 = new float[2];
+        net.ResetState(); net.PredictEvents(seq0, d0, out _);
+        net.ResetState(); net.PredictEvents(seq1, d1, out _);
+        Assert.True(d0[1] > d0[0], $"Expected seq0 flipped to class 1: [{d0[0]}, {d0[1]}]");
+        Assert.True(d1[0] > d1[1], $"Expected seq1 flipped to class 0: [{d1[0]}, {d1[1]}]");
+    }
+
+    [Fact]
+    public void EventBinary_SaveAndDirectFrozenLoad_RoundTrip_And_AdaptOnlineZeroAlloc()
+    {
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(8, 6, new List<(int, int)> { (0, 0), (1, 0), (2, 1), (3, 2), (4, 3), (5, 4), (6, 5) }),
+            new(6, 2)
+        };
+        var cfg = new CognitiveConfig { BaseThreshold = 0.12f, MembraneDecay = 0.75f, TimeWindow = 1.0f };
+        using var net = new NeuromorphicEventNetwork(maps, cfg, refractoryPeriod: 0.01f, seed: 42);
+        var evs = new[] { new GradedEvent(0, 0.1f, 0.9f, 1), new GradedEvent(2, 0.3f, 0.8f, 1) };
+        var tgt = new[] { 0.9f, 0.1f };
+
+        // Warmup AdaptOnline and verify 0 B heap allocation
+        for (int w = 0; w < 5; w++) net.AdaptOnline(evs, tgt, learningRate: 0.05f);
+        long a0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 30; i++) net.AdaptOnline(evs, tgt, learningRate: 0.05f);
+        long a1 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, a1 - a0);
+
+        var expected = new float[2];
+        net.ResetState();
+        net.PredictEvents(evs, expected, out _);
+
+        string path = Path.Combine(Path.GetTempPath(), $"103e_test_{Guid.NewGuid():N}.103e");
+        try
+        {
+            net.SaveBinary(path);
+            var frozenLoaded = FrozenEventModel.LoadBinary(path);
+            var st = frozenLoaded.CreateState();
+            var actualFrozen = new float[2];
+            frozenLoaded.PredictEvents(st, evs, actualFrozen, out _);
+            Assert.Equal(expected[0], actualFrozen[0], 6);
+            Assert.Equal(expected[1], actualFrozen[1], 6);
+
+            using var netLoaded = NeuromorphicEventNetwork.LoadBinary(path);
+            var actualNet = new float[2];
+            netLoaded.PredictEvents(evs, actualNet, out _);
+            Assert.Equal(expected[0], actualNet[0], 6);
+            Assert.Equal(expected[1], actualNet[1], 6);
+
+            // Corrupt checks: truncated and trailing bytes
+            byte[] valid = File.ReadAllBytes(path);
+            File.WriteAllBytes(path, valid[..^4]);
+            Assert.Throws<InvalidDataException>(() => FrozenEventModel.LoadBinary(path));
+            File.WriteAllBytes(path, valid.Concat(new byte[] { 1, 2 }).ToArray());
+            Assert.Throws<InvalidDataException>(() => FrozenEventModel.LoadBinary(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
 }

@@ -1,0 +1,1237 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using _103KNN.Neuromorphic.Core;
+
+namespace _103KNN.Neuromorphic.Training;
+
+/// <summary>
+/// Snapshot inmutable del estado interno de una <see cref="NeuromorphicEventNetwork"/>.
+/// </summary>
+public sealed class EventNetworkState
+{
+    internal readonly float[][] Voltages;
+    internal readonly float[][] Thresholds;
+    internal readonly float[][] LastTimestamps;
+    internal readonly float[][] RefractoryUntil;
+    internal readonly float[] OutputCache;
+
+    internal EventNetworkState(
+        float[][] voltages,
+        float[][] thresholds,
+        float[][] lastTimestamps,
+        float[][] refractoryUntil,
+        float[] outputCache)
+    {
+        Voltages = voltages;
+        Thresholds = thresholds;
+        LastTimestamps = lastTimestamps;
+        RefractoryUntil = refractoryUntil;
+        OutputCache = outputCache;
+    }
+}
+
+/// <summary>
+/// Red de eventos graduados con estado perezoso persistente por neurona.
+/// Solo actualiza neuronas que reciben eventos; el silencio tiene coste O(OutputDim) en copia de salida y 0 ops ocultas.
+/// </summary>
+/// <remarks>
+/// Contrato de ejecución:
+/// <list type="bullet">
+/// <item><description><b>Silencio:</b> si <c>events.IsEmpty</c>, no toca capas ocultas, devuelve la última salida cacheada (<c>0</c> tras <see cref="ResetState"/>) con 0 asignaciones.</description></item>
+/// <item><description><b>Timestamps:</b> acepta timestamps negativos o cero mientras sean finitos; en orden no decreciente aplica decaimiento exponencial por <c>dt = t - t_last</c>; con <c>dt &lt;= 0</c> (mismo instante o fuera de orden) acumula sin decaimiento.</description></item>
+/// <item><description><b>Polaridad:</b> <c>Amplitude * Polarity</c> permite eventos excitatorios (<c>+1</c>) e inhibitorios (<c>-1</c>).</description></item>
+/// <item><description><b>Snapshot / Concurrencia:</b> <see cref="SnapshotState"/> asigna copias de estado en heap (solo para tests/rollback). La instancia mantiene estado mutable por stream y no es thread-safe entre hilos concurrentes.</description></item>
+/// </list>
+/// </remarks>
+public sealed class NeuromorphicEventNetwork : IDisposable
+{
+    private sealed class EventLayer
+    {
+        public readonly int InputDim;
+        public readonly int OutputDim;
+        public readonly bool IsFullyConnected;
+        public readonly float[]? WeightsT;          // [in * out] if dense
+        public readonly int[]? ForwardOffsets;      // [in + 1] if sparse
+        public readonly int[]? ForwardTargets;      // [active] if sparse
+        public readonly float[]? ForwardWeights;    // [active] if sparse
+        public readonly float[] Biases;
+
+        public readonly float[] Voltages;
+        public readonly float[] Thresholds;
+        public readonly float[] LastTimestamps;
+        public readonly float[] RefractoryUntil;
+        public float[]? Eligibility; // [in * out] lazy-allocated when three-factor plasticity is enabled
+        public readonly bool[] ScratchTouched;
+        public readonly float[] ScratchPostAct;
+        public readonly float[] ScratchMod;
+
+        public EventLayer(NeuromorphicLayerMap map, Random rng, float baseThreshold)
+        {
+            InputDim = map.SourceSize;
+            OutputDim = map.TargetSize;
+            IsFullyConnected = map.Connections.Count == 0 || map.Connections.Count == map.SourceSize * map.TargetSize;
+            Biases = new float[OutputDim];
+            Voltages = new float[OutputDim];
+            Thresholds = new float[OutputDim];
+            LastTimestamps = new float[OutputDim];
+            RefractoryUntil = new float[OutputDim];
+            ScratchTouched = new bool[OutputDim];
+            ScratchPostAct = new float[OutputDim];
+            ScratchMod = new float[OutputDim];
+            Array.Fill(Thresholds, baseThreshold);
+            Array.Fill(RefractoryUntil, -1f);
+
+            float scale = MathF.Sqrt(2.0f / MathF.Max(InputDim, 1));
+            if (IsFullyConnected)
+            {
+                WeightsT = new float[InputDim * OutputDim];
+                for (int i = 0; i < WeightsT.Length; i++)
+                    WeightsT[i] = (float)((rng.NextDouble() * 2.0 - 1.0) * scale);
+            }
+            else
+            {
+                var conns = map.Connections;
+                var bySrc = new List<(int Dst, float W)>[InputDim];
+                for (int i = 0; i < InputDim; i++) bySrc[i] = new List<(int, float)>();
+                foreach (var (src, dst) in conns)
+                {
+                    float w = (float)((rng.NextDouble() * 2.0 - 1.0) * scale);
+                    bySrc[src].Add((dst, w));
+                }
+                ForwardOffsets = new int[InputDim + 1];
+                int total = conns.Count;
+                ForwardTargets = new int[total];
+                ForwardWeights = new float[total];
+                int idx = 0;
+                for (int i = 0; i < InputDim; i++)
+                {
+                    ForwardOffsets[i] = idx;
+                    foreach (var (dst, w) in bySrc[i])
+                    {
+                        ForwardTargets[idx] = dst;
+                        ForwardWeights[idx] = w;
+                        idx++;
+                    }
+                }
+                ForwardOffsets[InputDim] = idx;
+            }
+        }
+    }
+
+    private readonly EventLayer[] _layers;
+    private readonly CognitiveConfig _config;
+    private readonly float _decayRate;       // continuous-time decay rate: -ln(MembraneDecay) / TimeWindow
+    private readonly float _threshDecayRate; // continuous-time threshold decay rate
+    private readonly float _refractoryPeriod;
+    private readonly float[] _outputCache;
+    private GradedEvent[] _bufA;
+    private GradedEvent[] _bufB;
+    private bool _disposed;
+
+    public int InputDim => _layers[0].InputDim;
+    public int OutputDim => _layers[^1].OutputDim;
+    public int LayerCount => _layers.Length;
+    public CognitiveConfig Config => _config;
+
+    /// <summary>
+    /// Presupuesto máximo de eventos propagados por capa oculta y llamada (-1 = sin límite duro; la homeostasis sigue aplicando vía <c>ThresholdAdaptationRate</c>).
+    /// </summary>
+    public int MaxHiddenEventsPerStep { get; set; } = -1;
+
+    /// <summary>
+    /// Tasa de decaimiento exponencial para trazas de elegibilidad locales en plasticidad de 3 factores.
+    /// </summary>
+    public float EligibilityDecayRate { get; set; } = 1.5f;
+
+    /// <summary>
+    /// Compila un modelo temporal congelado e inmutable (<see cref="FrozenEventModel"/>) separado del estado de stream (<see cref="EventStreamState"/>).
+    /// </summary>
+    public FrozenEventModel FreezeTemporal()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var frozenLayers = new FrozenEventModel.FrozenEventLayer[_layers.Length];
+        for (int l = 0; l < _layers.Length; l++)
+        {
+            var src = _layers[l];
+            frozenLayers[l] = new FrozenEventModel.FrozenEventLayer(
+                src.InputDim,
+                src.OutputDim,
+                src.IsFullyConnected,
+                src.IsFullyConnected ? src.WeightsT : null,
+                src.IsFullyConnected ? null : src.ForwardOffsets,
+                src.IsFullyConnected ? null : src.ForwardTargets,
+                src.IsFullyConnected ? null : src.ForwardWeights,
+                src.Biases);
+        }
+        return new FrozenEventModel(
+            frozenLayers,
+            _config.BaseThreshold,
+            _config.ThresholdAdaptationRate,
+            _decayRate,
+            _threshDecayRate,
+            _refractoryPeriod,
+            MaxHiddenEventsPerStep);
+    }
+
+    private const uint EventBinaryMagic = 0x45333031; // "103E"
+    private const byte EventBinaryVersion = 1;
+
+    /// <summary>
+    /// Guarda el modelo de eventos (topología, pesos, biases y parámetros temporales) en formato binario versionado.
+    /// </summary>
+    public void SaveBinary(string filePath)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        string tmp = filePath + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var bw = new BinaryWriter(fs))
+            {
+                bw.Write(EventBinaryMagic);
+                bw.Write(EventBinaryVersion);
+                bw.Write(_config.BaseThreshold);
+                bw.Write(_config.ThresholdAdaptationRate);
+                bw.Write(_decayRate);
+                bw.Write(_threshDecayRate);
+                bw.Write(_refractoryPeriod);
+                bw.Write(MaxHiddenEventsPerStep);
+                bw.Write(_layers.Length);
+                for (int l = 0; l < _layers.Length; l++)
+                {
+                    var layer = _layers[l];
+                    bw.Write(layer.InputDim);
+                    bw.Write(layer.OutputDim);
+                    bw.Write(layer.IsFullyConnected);
+                    if (layer.IsFullyConnected)
+                    {
+                        float[] wT = layer.WeightsT!;
+                        for (int i = 0; i < wT.Length; i++) bw.Write(wT[i]);
+                    }
+                    else
+                    {
+                        int[] fOff = layer.ForwardOffsets!;
+                        int[] fTgt = layer.ForwardTargets!;
+                        float[] fW = layer.ForwardWeights!;
+                        bw.Write(fTgt.Length);
+                        for (int i = 0; i <= layer.InputDim; i++) bw.Write(fOff[i]);
+                        for (int k = 0; k < fTgt.Length; k++) bw.Write(fTgt[k]);
+                        for (int k = 0; k < fW.Length; k++) bw.Write(fW[k]);
+                    }
+                    for (int j = 0; j < layer.OutputDim; j++) bw.Write(layer.Biases[j]);
+                }
+            }
+            File.Move(tmp, filePath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Carga un <see cref="NeuromorphicEventNetwork"/> desde disco.
+    /// </summary>
+    public static NeuromorphicEventNetwork LoadBinary(string filePath)
+    {
+        var frozen = FrozenEventModel.LoadBinary(filePath);
+        return FromFrozen(frozen);
+    }
+
+    internal static NeuromorphicEventNetwork FromFrozen(FrozenEventModel frozen)
+    {
+        var maps = new List<NeuromorphicLayerMap>(frozen.LayerCount);
+        for (int l = 0; l < frozen.LayerCount; l++)
+        {
+            var fl = frozen.GetLayer(l);
+            if (fl.IsFullyConnected)
+            {
+                maps.Add(new NeuromorphicLayerMap(fl.InputDim, fl.OutputDim));
+            }
+            else
+            {
+                var conns = new List<(int, int)>(fl.ForwardTargets!.Length);
+                for (int src = 0; src < fl.InputDim; src++)
+                    for (int k = fl.ForwardOffsets![src]; k < fl.ForwardOffsets[src + 1]; k++)
+                        conns.Add((src, fl.ForwardTargets[k]));
+                maps.Add(new NeuromorphicLayerMap(fl.InputDim, fl.OutputDim, conns));
+            }
+        }
+        float tw = 1.0f;
+        float memDecay = frozen.DecayRate > 0f ? MathF.Exp(-frozen.DecayRate * tw) : 1.0f;
+        float thDecay = frozen.ThreshDecayRate > 0f ? MathF.Exp(-frozen.ThreshDecayRate * tw) : 1.0f;
+        var cfg = new CognitiveConfig
+        {
+            BaseThreshold = frozen.BaseThreshold,
+            ThresholdAdaptationRate = frozen.AdaptRate,
+            MembraneDecay = memDecay,
+            ThresholdDecay = thDecay,
+            TimeWindow = tw
+        };
+        var net = new NeuromorphicEventNetwork(maps, cfg, frozen.RefractoryPeriod, seed: 1);
+        net.MaxHiddenEventsPerStep = frozen.MaxHiddenEvents;
+        for (int l = 0; l < frozen.LayerCount; l++)
+        {
+            var fl = frozen.GetLayer(l);
+            var dst = net._layers[l];
+            if (fl.IsFullyConnected)
+                Array.Copy(fl.WeightsT!, dst.WeightsT!, fl.WeightsT!.Length);
+            else
+                Array.Copy(fl.ForwardWeights!, dst.ForwardWeights!, fl.ForwardWeights!.Length);
+            Array.Copy(fl.Biases, dst.Biases, fl.Biases.Length);
+        }
+        return net;
+    }
+
+    /// <summary>
+    /// Adaptación online local de 3 factores (traza pre×post × señal moduladora de error) sobre el stream de eventos.
+    /// </summary>
+    public float AdaptOnline(
+        ReadOnlySpan<GradedEvent> events,
+        ReadOnlySpan<float> target,
+        float learningRate = 0.03f,
+        bool useEligibilityTraces = true,
+        bool useThirdFactor = true,
+        bool resetState = true)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        int outDim = OutputDim;
+        if (target.Length != outDim)
+            throw new ArgumentException($"target debe tener longitud {outDim}.", nameof(target));
+        if (!float.IsFinite(learningRate) || learningRate < 0f)
+            throw new ArgumentOutOfRangeException(nameof(learningRate));
+
+        if (resetState) ResetState();
+
+        int nLayers = _layers.Length;
+        for (int l = 0; l < nLayers; l++)
+        {
+            var layer = _layers[l];
+            layer.Eligibility ??= new float[layer.InputDim * layer.OutputDim];
+            Array.Clear(layer.Eligibility);
+            Array.Clear(layer.ScratchTouched);
+            Array.Clear(layer.ScratchPostAct);
+            Array.Clear(layer.ScratchMod);
+        }
+
+        if (!events.IsEmpty)
+        {
+            if (_bufA.Length < events.Length)
+            {
+                _bufA = new GradedEvent[Math.Max(events.Length * 2, _bufA.Length * 2)];
+                _bufB = new GradedEvent[_bufA.Length];
+            }
+            events.CopyTo(_bufA);
+            int currentCount = events.Length;
+            GradedEvent[] currentBuf = _bufA;
+            GradedEvent[] nextBuf = _bufB;
+            float baseTheta = _config.BaseThreshold;
+            float adaptRate = _config.ThresholdAdaptationRate;
+
+            for (int l = 0; l < nLayers; l++)
+            {
+                if (currentCount == 0) break;
+                var layer = _layers[l];
+                bool isOutput = (l == nLayers - 1);
+                int lOut = layer.OutputDim;
+                float[] v = layer.Voltages;
+                float[] theta = layer.Thresholds;
+                float[] lastT = layer.LastTimestamps;
+                float[] refUntil = layer.RefractoryUntil;
+                float[] biases = layer.Biases;
+                float[] elig = layer.Eligibility!;
+                bool[] touched = layer.ScratchTouched;
+                float[] postAct = layer.ScratchPostAct;
+                int nextCount = 0;
+
+                for (int e = 0; e < currentCount; e++)
+                {
+                    var ev = currentBuf[e];
+                    int src = ev.Source;
+                    float t = ev.Timestamp;
+                    float inputVal = ev.Amplitude * ev.Polarity;
+
+                    if (layer.IsFullyConnected)
+                    {
+                        float[] wT = layer.WeightsT!;
+                        int row = src * lOut;
+                        for (int j = 0; j < lOut; j++)
+                        {
+                            if (t < refUntil[j]) continue;
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                if (useEligibilityTraces && EligibilityDecayRate > 0f)
+                                {
+                                    float eDec = MathF.Exp(-dt * EligibilityDecayRate);
+                                    for (int p = 0; p < layer.InputDim; p++)
+                                        elig[p * lOut + j] *= eDec;
+                                }
+                                lastT[j] = t;
+                            }
+
+                            v[j] += wT[row + j] * inputVal;
+                            float eff = v[j] + biases[j];
+                            touched[j] = true;
+
+                            float postFactor;
+                            if (isOutput)
+                            {
+                                float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                                _outputCache[j] = 1.2f * sig - 0.1f;
+                                postFactor = 1.2f * sig * (1.0f - sig);
+                            }
+                            else
+                            {
+                                bool fired = eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep);
+                                postFactor = fired ? 1.0f : 0.25f / (1.0f + MathF.Abs(eff - theta[j]));
+                                if (fired)
+                                {
+                                    if (nextCount >= nextBuf.Length)
+                                    {
+                                        Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                        if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                    }
+                                    nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                    v[j] -= theta[j];
+                                    theta[j] += adaptRate;
+                                    refUntil[j] = t + _refractoryPeriod;
+                                }
+                            }
+                            postAct[j] = postFactor;
+                            if (useEligibilityTraces)
+                                elig[row + j] += inputVal * postFactor;
+                            else
+                                elig[row + j] = inputVal * postFactor;
+                        }
+                    }
+                    else
+                    {
+                        int[] fOffsets = layer.ForwardOffsets!;
+                        int[] fTargets = layer.ForwardTargets!;
+                        float[] fWeights = layer.ForwardWeights!;
+                        int start = fOffsets[src];
+                        int end = fOffsets[src + 1];
+                        for (int k = start; k < end; k++)
+                        {
+                            int j = fTargets[k];
+                            if (t < refUntil[j]) continue;
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                if (useEligibilityTraces && EligibilityDecayRate > 0f)
+                                {
+                                    float eDec = MathF.Exp(-dt * EligibilityDecayRate);
+                                    for (int p = 0; p < layer.InputDim; p++)
+                                        elig[p * lOut + j] *= eDec;
+                                }
+                                lastT[j] = t;
+                            }
+
+                            v[j] += fWeights[k] * inputVal;
+                            float eff = v[j] + biases[j];
+                            touched[j] = true;
+
+                            float postFactor;
+                            if (isOutput)
+                            {
+                                float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                                _outputCache[j] = 1.2f * sig - 0.1f;
+                                postFactor = 1.2f * sig * (1.0f - sig);
+                            }
+                            else
+                            {
+                                bool fired = eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep);
+                                postFactor = fired ? 1.0f : 0.25f / (1.0f + MathF.Abs(eff - theta[j]));
+                                if (fired)
+                                {
+                                    if (nextCount >= nextBuf.Length)
+                                    {
+                                        Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                        if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                    }
+                                    nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                    v[j] -= theta[j];
+                                    theta[j] += adaptRate;
+                                    refUntil[j] = t + _refractoryPeriod;
+                                }
+                            }
+                            postAct[j] = postFactor;
+                            if (useEligibilityTraces)
+                                elig[src * lOut + j] += inputVal * postFactor;
+                            else
+                                elig[src * lOut + j] = inputVal * postFactor;
+                        }
+                    }
+                }
+                currentCount = nextCount;
+                (currentBuf, nextBuf) = (nextBuf, currentBuf);
+            }
+        }
+
+        float mse = 0f;
+        for (int j = 0; j < outDim; j++)
+        {
+            float err = target[j] - _outputCache[j]; // positive when output should increase
+            mse += err * err;
+            _layers[nLayers - 1].ScratchMod[j] = useThirdFactor ? (err / outDim) : 0.25f;
+        }
+        mse /= outDim;
+
+        if (learningRate <= 0f) return mse;
+
+        for (int l = nLayers - 2; l >= 0; l--)
+        {
+            var nextLayer = _layers[l + 1];
+            float[] nextMod = nextLayer.ScratchMod;
+            float[] curMod = _layers[l].ScratchMod;
+            bool[] curTouched = _layers[l].ScratchTouched;
+            if (nextLayer.IsFullyConnected)
+            {
+                float[] wT = nextLayer.WeightsT!;
+                int nextOut = nextLayer.OutputDim;
+                for (int i = 0; i < nextLayer.InputDim; i++)
+                {
+                    if (!curTouched[i]) continue;
+                    float sum = 0f;
+                    int row = i * nextOut;
+                    for (int j = 0; j < nextOut; j++) sum += nextMod[j] * wT[row + j];
+                    curMod[i] = sum;
+                }
+            }
+            else
+            {
+                int[] fOff = nextLayer.ForwardOffsets!;
+                int[] fTgt = nextLayer.ForwardTargets!;
+                float[] fW = nextLayer.ForwardWeights!;
+                for (int i = 0; i < nextLayer.InputDim; i++)
+                {
+                    if (!curTouched[i]) continue;
+                    float sum = 0f;
+                    for (int k = fOff[i]; k < fOff[i + 1]; k++) sum += nextMod[fTgt[k]] * fW[k];
+                    curMod[i] = sum;
+                }
+            }
+        }
+
+        for (int l = 0; l < nLayers; l++)
+        {
+            var layer = _layers[l];
+            float[] mod = layer.ScratchMod;
+            float[] elig = layer.Eligibility!;
+            bool[] touched = layer.ScratchTouched;
+            int lOut = layer.OutputDim;
+
+            for (int j = 0; j < lOut; j++)
+            {
+                if (!touched[j]) continue;
+                layer.Biases[j] += learningRate * Math.Clamp(mod[j] * layer.ScratchPostAct[j], -1f, 1f);
+            }
+
+            if (layer.IsFullyConnected)
+            {
+                float[] wT = layer.WeightsT!;
+                for (int src = 0; src < layer.InputDim; src++)
+                {
+                    int row = src * lOut;
+                    for (int j = 0; j < lOut; j++)
+                    {
+                        float eVal = elig[row + j];
+                        if (eVal == 0f) continue;
+                        wT[row + j] += learningRate * Math.Clamp(mod[j] * eVal, -1f, 1f);
+                    }
+                }
+            }
+            else
+            {
+                int[] fOff = layer.ForwardOffsets!;
+                int[] fTgt = layer.ForwardTargets!;
+                float[] fW = layer.ForwardWeights!;
+                for (int src = 0; src < layer.InputDim; src++)
+                {
+                    int row = src * lOut;
+                    for (int k = fOff[src]; k < fOff[src + 1]; k++)
+                    {
+                        int j = fTgt[k];
+                        float eVal = elig[row + j];
+                        if (eVal == 0f) continue;
+                        fW[k] += learningRate * Math.Clamp(mod[j] * eVal, -1f, 1f);
+                    }
+                }
+            }
+        }
+
+        return mse;
+    }
+
+    public NeuromorphicEventNetwork(
+        IReadOnlyList<NeuromorphicLayerMap> maps,
+        CognitiveConfig? config = null,
+        float refractoryPeriod = 0.02f,
+        int seed = 103)
+    {
+        ArgumentNullException.ThrowIfNull(maps);
+        if (maps.Count == 0) throw new ArgumentException("Se requiere al menos una capa.", nameof(maps));
+        if (!float.IsFinite(refractoryPeriod) || refractoryPeriod < 0f)
+            throw new ArgumentOutOfRangeException(nameof(refractoryPeriod));
+
+        _config = config ?? new CognitiveConfig();
+        _refractoryPeriod = refractoryPeriod;
+        float tw = MathF.Max(_config.TimeWindow, 1e-4f);
+        _decayRate = _config.MembraneDecay > 0f && _config.MembraneDecay < 1f
+            ? -MathF.Log(_config.MembraneDecay) / tw
+            : (_config.MembraneDecay <= 0f ? 1e6f : 0f);
+        _threshDecayRate = _config.ThresholdDecay > 0f && _config.ThresholdDecay < 1f
+            ? -MathF.Log(_config.ThresholdDecay) / tw
+            : 0f;
+
+        var rng = new Random(seed);
+        _layers = new EventLayer[maps.Count];
+        int maxLayerWidth = 0;
+        for (int l = 0; l < maps.Count; l++)
+        {
+            _layers[l] = new EventLayer(maps[l], rng, _config.BaseThreshold);
+            if (maps[l].TargetSize > maxLayerWidth) maxLayerWidth = maps[l].TargetSize;
+        }
+        _outputCache = new float[OutputDim];
+        int initialBuf = Math.Max(64, maxLayerWidth * 4);
+        _bufA = new GradedEvent[initialBuf];
+        _bufB = new GradedEvent[initialBuf];
+    }
+
+    public void SetDenseWeights(int layerIndex, float[] weightsOutByIn, float[] biases)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var layer = _layers[layerIndex];
+        if (!layer.IsFullyConnected || layer.WeightsT == null)
+            throw new InvalidOperationException("La capa es dispersa; use SetSparseForwardWeights.");
+        if (weightsOutByIn.Length != layer.InputDim * layer.OutputDim)
+            throw new ArgumentException("Longitud de pesos inválida.");
+        if (biases.Length != layer.OutputDim)
+            throw new ArgumentException("Longitud de biases inválida.");
+
+        // Store transposed [in * out] for cache-friendly outgoing event fan-out
+        for (int src = 0; src < layer.InputDim; src++)
+            for (int dst = 0; dst < layer.OutputDim; dst++)
+                layer.WeightsT[src * layer.OutputDim + dst] = weightsOutByIn[dst * layer.InputDim + src];
+        Array.Copy(biases, layer.Biases, layer.OutputDim);
+    }
+
+    public void SetSparseWeight(int layerIndex, int src, int dst, float weight)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var layer = _layers[layerIndex];
+        if (layer.IsFullyConnected)
+        {
+            layer.WeightsT![src * layer.OutputDim + dst] = weight;
+            return;
+        }
+        int start = layer.ForwardOffsets![src];
+        int end = layer.ForwardOffsets[src + 1];
+        for (int k = start; k < end; k++)
+        {
+            if (layer.ForwardTargets![k] == dst)
+            {
+                layer.ForwardWeights![k] = weight;
+                return;
+            }
+        }
+        throw new ArgumentException($"Conexión ({src}->{dst}) no existe en la capa {layerIndex}.");
+    }
+
+    public void SetBiases(int layerIndex, ReadOnlySpan<float> biases)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var layer = _layers[layerIndex];
+        if (biases.Length != layer.OutputDim) throw new ArgumentException("Longitud de biases inválida.");
+        biases.CopyTo(layer.Biases);
+    }
+
+    /// <summary>
+    /// Reinicia el estado persistente de todas las neuronas (membranas, umbrales, timestamps y refractario).
+    /// </summary>
+    public void ResetState()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        float baseTheta = _config.BaseThreshold;
+        for (int l = 0; l < _layers.Length; l++)
+        {
+            var layer = _layers[l];
+            Array.Clear(layer.Voltages);
+            Array.Fill(layer.Thresholds, baseTheta);
+            Array.Clear(layer.LastTimestamps);
+            Array.Fill(layer.RefractoryUntil, -1f);
+        }
+        Array.Clear(_outputCache);
+    }
+
+    public EventNetworkState SnapshotState()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        int n = _layers.Length;
+        var v = new float[n][];
+        var th = new float[n][];
+        var lt = new float[n][];
+        var rf = new float[n][];
+        for (int l = 0; l < n; l++)
+        {
+            v[l] = (float[])_layers[l].Voltages.Clone();
+            th[l] = (float[])_layers[l].Thresholds.Clone();
+            lt[l] = (float[])_layers[l].LastTimestamps.Clone();
+            rf[l] = (float[])_layers[l].RefractoryUntil.Clone();
+        }
+        return new EventNetworkState(v, th, lt, rf, (float[])_outputCache.Clone());
+    }
+
+    public void RestoreState(EventNetworkState snapshot)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (snapshot.Voltages.Length != _layers.Length)
+            throw new ArgumentException("El snapshot no coincide con la topología de la red.");
+        for (int l = 0; l < _layers.Length; l++)
+        {
+            Array.Copy(snapshot.Voltages[l], _layers[l].Voltages, _layers[l].Voltages.Length);
+            Array.Copy(snapshot.Thresholds[l], _layers[l].Thresholds, _layers[l].Thresholds.Length);
+            Array.Copy(snapshot.LastTimestamps[l], _layers[l].LastTimestamps, _layers[l].LastTimestamps.Length);
+            Array.Copy(snapshot.RefractoryUntil[l], _layers[l].RefractoryUntil, _layers[l].RefractoryUntil.Length);
+        }
+        Array.Copy(snapshot.OutputCache, _outputCache, _outputCache.Length);
+    }
+
+    /// <summary>
+    /// Procesa un lote/ventana de eventos graduados de forma estrictamente perezosa.
+    /// Si <paramref name="events"/> está vacío (silencio), no actualiza ninguna neurona oculta (O(OutputDim)).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void PredictEvents(ReadOnlySpan<GradedEvent> events, Span<float> destination, out EventMetrics metrics)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        int outDim = OutputDim;
+        if (destination.Length < outDim)
+            throw new ArgumentException($"El destino debe tener longitud >= {outDim}.", nameof(destination));
+
+        if (events.IsEmpty)
+        {
+            _outputCache.AsSpan().CopyTo(destination);
+            metrics = new EventMetrics(0, 0, 0, 0, 0f);
+            return;
+        }
+
+        int inDim = InputDim;
+        for (int i = 0; i < events.Length; i++)
+        {
+            ref readonly var ev = ref events[i];
+            if ((uint)ev.Source >= (uint)inDim)
+                throw new ArgumentOutOfRangeException(nameof(events), $"Evento {i} con Source={ev.Source} fuera de [0, {inDim}).");
+            if (!float.IsFinite(ev.Timestamp) || !float.IsFinite(ev.Amplitude))
+                throw new ArgumentOutOfRangeException(nameof(events), $"Evento {i} contiene valores no finitos.");
+        }
+
+        if (_bufA.Length < events.Length)
+        {
+            _bufA = new GradedEvent[Math.Max(events.Length * 2, _bufA.Length * 2)];
+            _bufB = new GradedEvent[_bufA.Length];
+        }
+        events.CopyTo(_bufA);
+
+        int currentCount = events.Length;
+        GradedEvent[] currentBuf = _bufA;
+        GradedEvent[] nextBuf = _bufB;
+
+        long totalHiddenEmitted = 0;
+        long totalSynOps = 0;
+        long totalNeuronsUpdated = 0;
+        float lastTs = events[^1].Timestamp;
+
+        float baseTheta = _config.BaseThreshold;
+        float adaptRate = _config.ThresholdAdaptationRate;
+        int layerCount = _layers.Length;
+
+        for (int l = 0; l < layerCount; l++)
+        {
+            if (currentCount == 0) break;
+
+            var layer = _layers[l];
+            bool isOutput = (l == layerCount - 1);
+            int lOut = layer.OutputDim;
+            float[] v = layer.Voltages;
+            float[] theta = layer.Thresholds;
+            float[] lastT = layer.LastTimestamps;
+            float[] refUntil = layer.RefractoryUntil;
+            float[] biases = layer.Biases;
+
+            int nextCount = 0;
+
+            for (int e = 0; e < currentCount; e++)
+            {
+                var ev = currentBuf[e];
+                int src = ev.Source;
+                float t = ev.Timestamp;
+                float inputVal = ev.Amplitude * ev.Polarity;
+                if (t > lastTs) lastTs = t;
+
+                if (layer.IsFullyConnected)
+                {
+                    float[] wT = layer.WeightsT!;
+                    int row = src * lOut;
+                    totalSynOps += lOut;
+                    for (int j = 0; j < lOut; j++)
+                    {
+                        totalNeuronsUpdated++;
+                        if (t < refUntil[j]) continue;
+
+                        float dt = t - lastT[j];
+                        if (dt > 0f)
+                        {
+                            if (_decayRate > 0f)
+                                v[j] *= MathF.Exp(-dt * _decayRate);
+                            if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                            lastT[j] = t;
+                        }
+
+                        v[j] += wT[row + j] * inputVal;
+                        float eff = v[j] + biases[j];
+
+                        if (isOutput)
+                        {
+                            float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                            _outputCache[j] = 1.2f * sig - 0.1f;
+                        }
+                        else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                        {
+                            if (nextCount >= nextBuf.Length)
+                            {
+                                Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                            }
+                            nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                            v[j] -= theta[j];
+                            theta[j] += adaptRate;
+                            refUntil[j] = t + _refractoryPeriod;
+                        }
+                    }
+                }
+                else
+                {
+                    int[] fOffsets = layer.ForwardOffsets!;
+                    int[] fTargets = layer.ForwardTargets!;
+                    float[] fWeights = layer.ForwardWeights!;
+                    int start = fOffsets[src];
+                    int end = fOffsets[src + 1];
+                    totalSynOps += (end - start);
+
+                    for (int k = start; k < end; k++)
+                    {
+                        int j = fTargets[k];
+                        totalNeuronsUpdated++;
+                        if (t < refUntil[j]) continue;
+
+                        float dt = t - lastT[j];
+                        if (dt > 0f)
+                        {
+                            if (_decayRate > 0f)
+                                v[j] *= MathF.Exp(-dt * _decayRate);
+                            if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                            lastT[j] = t;
+                        }
+
+                        v[j] += fWeights[k] * inputVal;
+                        float eff = v[j] + biases[j];
+
+                        if (isOutput)
+                        {
+                            float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                            _outputCache[j] = 1.2f * sig - 0.1f;
+                        }
+                        else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                        {
+                            if (nextCount >= nextBuf.Length)
+                            {
+                                Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                            }
+                            nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                            v[j] -= theta[j];
+                            theta[j] += adaptRate;
+                            refUntil[j] = t + _refractoryPeriod;
+                        }
+                    }
+                }
+            }
+
+            if (!isOutput)
+                totalHiddenEmitted += nextCount;
+
+            currentCount = nextCount;
+            (currentBuf, nextBuf) = (nextBuf, currentBuf);
+        }
+
+        _outputCache.AsSpan().CopyTo(destination);
+        metrics = new EventMetrics(events.Length, totalHiddenEmitted, totalSynOps, totalNeuronsUpdated, lastTs);
+    }
+
+    /// <summary>
+    /// Procesa eventos uno a uno con estado perezoso y se detiene anticipadamente en cuanto el margen de salida alcanza <paramref name="marginThreshold"/>.
+    /// </summary>
+    public bool TryDecideEarly(
+        ReadOnlySpan<GradedEvent> events,
+        float marginThreshold,
+        Span<float> destination,
+        out int eventsConsumed,
+        out float decisionTime,
+        out EventMetrics metrics)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        int outDim = OutputDim;
+        if (destination.Length < outDim)
+            throw new ArgumentException($"El destino debe tener longitud >= {outDim}.", nameof(destination));
+        if (!float.IsFinite(marginThreshold) || marginThreshold <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(marginThreshold));
+
+        if (events.IsEmpty)
+        {
+            _outputCache.AsSpan().CopyTo(destination);
+            eventsConsumed = 0;
+            decisionTime = 0f;
+            metrics = new EventMetrics(0, 0, 0, 0, 0f);
+            return HasMargin(marginThreshold);
+        }
+
+        long totHidden = 0, totOps = 0, totNeurons = 0;
+        float lastTs = events[0].Timestamp;
+        for (int i = 0; i < events.Length; i++)
+        {
+            PredictEvents(events.Slice(i, 1), destination, out var stepM);
+            totHidden += stepM.HiddenEventsEmitted;
+            totOps += stepM.SynapticOps;
+            totNeurons += stepM.NeuronsUpdated;
+            lastTs = stepM.LastTimestamp;
+
+            if (HasMargin(marginThreshold))
+            {
+                eventsConsumed = i + 1;
+                decisionTime = events[i].Timestamp;
+                metrics = new EventMetrics(eventsConsumed, totHidden, totOps, totNeurons, lastTs);
+                return true;
+            }
+        }
+
+        eventsConsumed = events.Length;
+        decisionTime = lastTs;
+        metrics = new EventMetrics(events.Length, totHidden, totOps, totNeurons, lastTs);
+        return false;
+    }
+
+    private bool HasMargin(float marginThreshold)
+    {
+        if (_outputCache.Length == 1)
+            return MathF.Abs(_outputCache[0] - 0.5f) >= marginThreshold;
+
+        float top1 = float.NegativeInfinity;
+        float top2 = float.NegativeInfinity;
+        for (int j = 0; j < _outputCache.Length; j++)
+        {
+            float val = _outputCache[j];
+            if (val > top1) { top2 = top1; top1 = val; }
+            else if (val > top2) { top2 = val; }
+        }
+        return (top1 - top2) >= marginThreshold;
+    }
+
+    /// <summary>
+    /// Entrena los pesos y biases de forma coherente con la semántica perezosa de <see cref="PredictEvents"/> usando trazas temporales y surrogate gradient.
+    /// </summary>
+    public float TrainEvents(ReadOnlySpan<GradedEvent> events, ReadOnlySpan<float> target, float learningRate = 0.01f, bool resetState = true)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        int outDim = OutputDim;
+        if (target.Length != outDim)
+            throw new ArgumentException($"target debe tener longitud {outDim}.", nameof(target));
+        if (!float.IsFinite(learningRate) || learningRate < 0f)
+            throw new ArgumentOutOfRangeException(nameof(learningRate));
+
+        if (resetState) ResetState();
+
+        // Record layer-by-layer trace using the exact same lazy propagation semantics
+        int nLayers = _layers.Length;
+        var layerTraces = new float[nLayers][];
+        var layerLastEff = new float[nLayers][];
+        var layerTouched = new bool[nLayers][];
+        for (int l = 0; l < nLayers; l++)
+        {
+            int inD = _layers[l].InputDim;
+            int outD = _layers[l].OutputDim;
+            layerTraces[l] = new float[inD * outD];
+            layerLastEff[l] = new float[outD];
+            layerTouched[l] = new bool[outD];
+        }
+
+        if (!events.IsEmpty)
+        {
+            if (_bufA.Length < events.Length)
+            {
+                _bufA = new GradedEvent[Math.Max(events.Length * 2, _bufA.Length * 2)];
+                _bufB = new GradedEvent[_bufA.Length];
+            }
+            events.CopyTo(_bufA);
+            int currentCount = events.Length;
+            GradedEvent[] currentBuf = _bufA;
+            GradedEvent[] nextBuf = _bufB;
+            float baseTheta = _config.BaseThreshold;
+            float adaptRate = _config.ThresholdAdaptationRate;
+
+            for (int l = 0; l < nLayers; l++)
+            {
+                if (currentCount == 0) break;
+                var layer = _layers[l];
+                bool isOutput = (l == nLayers - 1);
+                int lOut = layer.OutputDim;
+                float[] v = layer.Voltages;
+                float[] theta = layer.Thresholds;
+                float[] lastT = layer.LastTimestamps;
+                float[] refUntil = layer.RefractoryUntil;
+                float[] biases = layer.Biases;
+                float[] trace = layerTraces[l];
+                float[] lastEff = layerLastEff[l];
+                bool[] touched = layerTouched[l];
+                int nextCount = 0;
+
+                for (int e = 0; e < currentCount; e++)
+                {
+                    var ev = currentBuf[e];
+                    int src = ev.Source;
+                    float t = ev.Timestamp;
+                    float inputVal = ev.Amplitude * ev.Polarity;
+
+                    if (layer.IsFullyConnected)
+                    {
+                        float[] wT = layer.WeightsT!;
+                        int row = src * lOut;
+                        for (int j = 0; j < lOut; j++)
+                        {
+                            if (t < refUntil[j]) continue;
+                            float dt = t - lastT[j];
+                            float dec = (dt > 0f && _decayRate > 0f) ? MathF.Exp(-dt * _decayRate) : 1f;
+                            if (dt > 0f)
+                            {
+                                v[j] *= dec;
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+                            for (int p = 0; p < layer.InputDim; p++)
+                                if (dec != 1f) trace[p * lOut + j] *= dec;
+                            trace[row + j] += inputVal;
+
+                            v[j] += wT[row + j] * inputVal;
+                            float eff = v[j] + biases[j];
+                            lastEff[j] = eff;
+                            touched[j] = true;
+
+                            if (isOutput)
+                            {
+                                float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                                _outputCache[j] = 1.2f * sig - 0.1f;
+                            }
+                            else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            {
+                                if (nextCount >= nextBuf.Length)
+                                {
+                                    Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                    if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                }
+                                nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                v[j] -= theta[j];
+                                theta[j] += adaptRate;
+                                refUntil[j] = t + _refractoryPeriod;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int[] fOffsets = layer.ForwardOffsets!;
+                        int[] fTargets = layer.ForwardTargets!;
+                        float[] fWeights = layer.ForwardWeights!;
+                        int start = fOffsets[src];
+                        int end = fOffsets[src + 1];
+                        for (int k = start; k < end; k++)
+                        {
+                            int j = fTargets[k];
+                            if (t < refUntil[j]) continue;
+                            float dt = t - lastT[j];
+                            float dec = (dt > 0f && _decayRate > 0f) ? MathF.Exp(-dt * _decayRate) : 1f;
+                            if (dt > 0f)
+                            {
+                                v[j] *= dec;
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+                            for (int p = 0; p < layer.InputDim; p++)
+                                if (dec != 1f) trace[p * lOut + j] *= dec;
+                            trace[src * lOut + j] += inputVal;
+
+                            v[j] += fWeights[k] * inputVal;
+                            float eff = v[j] + biases[j];
+                            lastEff[j] = eff;
+                            touched[j] = true;
+
+                            if (isOutput)
+                            {
+                                float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                                _outputCache[j] = 1.2f * sig - 0.1f;
+                            }
+                            else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            {
+                                if (nextCount >= nextBuf.Length)
+                                {
+                                    Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                    if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                }
+                                nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                v[j] -= theta[j];
+                                theta[j] += adaptRate;
+                                refUntil[j] = t + _refractoryPeriod;
+                            }
+                        }
+                    }
+                }
+                currentCount = nextCount;
+                (currentBuf, nextBuf) = (nextBuf, currentBuf);
+            }
+        }
+
+        float mse = 0f;
+        var deltas = new float[nLayers][];
+        for (int l = 0; l < nLayers; l++) deltas[l] = new float[_layers[l].OutputDim];
+
+        float[] outDelta = deltas[nLayers - 1];
+        for (int j = 0; j < outDim; j++)
+        {
+            float err = _outputCache[j] - target[j];
+            mse += err * err;
+            float sig = (_outputCache[j] + 0.1f) / 1.2f;
+            float dAct = 1.2f * sig * (1.0f - sig);
+            outDelta[j] = (2.0f * err / outDim) * dAct;
+        }
+        mse /= outDim;
+
+        if (learningRate <= 0f) return mse;
+
+        // Surrogate backprop through touched neurons
+        for (int l = nLayers - 2; l >= 0; l--)
+        {
+            var nextLayer = _layers[l + 1];
+            float[] nextDelta = deltas[l + 1];
+            float[] curDelta = deltas[l];
+            float[] curTheta = _layers[l].Thresholds;
+            float[] curEff = layerLastEff[l];
+            bool[] curTouched = layerTouched[l];
+
+            if (nextLayer.IsFullyConnected)
+            {
+                float[] wT = nextLayer.WeightsT!;
+                int nextOut = nextLayer.OutputDim;
+                for (int i = 0; i < nextLayer.InputDim; i++)
+                {
+                    if (!curTouched[i]) continue;
+                    float sum = 0f;
+                    int row = i * nextOut;
+                    for (int j = 0; j < nextOut; j++)
+                        sum += nextDelta[j] * wT[row + j];
+                    float diff = MathF.Abs(curEff[i] - curTheta[i]);
+                    float surr = 1.0f / ((1.0f + diff) * (1.0f + diff));
+                    curDelta[i] = sum * (0.25f + 0.75f * surr);
+                }
+            }
+            else
+            {
+                int[] fOff = nextLayer.ForwardOffsets!;
+                int[] fTgt = nextLayer.ForwardTargets!;
+                float[] fW = nextLayer.ForwardWeights!;
+                for (int i = 0; i < nextLayer.InputDim; i++)
+                {
+                    if (!curTouched[i]) continue;
+                    float sum = 0f;
+                    for (int k = fOff[i]; k < fOff[i + 1]; k++)
+                        sum += nextDelta[fTgt[k]] * fW[k];
+                    float diff = MathF.Abs(curEff[i] - curTheta[i]);
+                    float surr = 1.0f / ((1.0f + diff) * (1.0f + diff));
+                    curDelta[i] = sum * (0.25f + 0.75f * surr);
+                }
+            }
+        }
+
+        // Apply weight & bias updates on touched paths
+        for (int l = 0; l < nLayers; l++)
+        {
+            var layer = _layers[l];
+            float[] d = deltas[l];
+            float[] trace = layerTraces[l];
+            bool[] touched = layerTouched[l];
+            int lOut = layer.OutputDim;
+
+            for (int j = 0; j < lOut; j++)
+            {
+                if (!touched[j]) continue;
+                layer.Biases[j] -= learningRate * Math.Clamp(d[j], -1f, 1f);
+            }
+
+            if (layer.IsFullyConnected)
+            {
+                float[] wT = layer.WeightsT!;
+                for (int src = 0; src < layer.InputDim; src++)
+                {
+                    int row = src * lOut;
+                    for (int j = 0; j < lOut; j++)
+                    {
+                        float tr = trace[row + j];
+                        if (tr == 0f) continue;
+                        float grad = Math.Clamp(d[j] * tr, -1f, 1f);
+                        wT[row + j] -= learningRate * grad;
+                    }
+                }
+            }
+            else
+            {
+                int[] fOff = layer.ForwardOffsets!;
+                int[] fTgt = layer.ForwardTargets!;
+                float[] fW = layer.ForwardWeights!;
+                for (int src = 0; src < layer.InputDim; src++)
+                {
+                    int row = src * lOut;
+                    for (int k = fOff[src]; k < fOff[src + 1]; k++)
+                    {
+                        int j = fTgt[k];
+                        float tr = trace[row + j];
+                        if (tr == 0f) continue;
+                        float grad = Math.Clamp(d[j] * tr, -1f, 1f);
+                        fW[k] -= learningRate * grad;
+                    }
+                }
+            }
+        }
+
+        return mse;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+    }
+}
