@@ -1033,6 +1033,67 @@ public class Alpha3CorrectnessFixesTests
         Assert.True(maxAbsDiff < 0.05, $"Unexpected inference divergence vs per-synapse Exp reference: maxAbsDiff={maxAbsDiff}");
     }
 
+    [Fact]
+    public void BinaryPersistence_SparseCsrV2_CompactSizeAndRoundTrip()
+    {
+        var rng = new Random(103);
+        var conns0 = new List<(int, int)>();
+        for (int s = 0; s < 784; s++)
+            for (int k = 0; k < 25; k++)
+                conns0.Add((s, (s * 13 + k * 7) % 256));
+
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(784, 256, conns0),
+            new(256, 10)
+        };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 103);
+        var x = new float[784];
+        for (int i = 0; i < 784; i += 5) x[i] = 0.7f;
+        float[] expected = net.Predict(x);
+
+        string path = Path.Combine(Path.GetTempPath(), $"103k_csrv2_{Guid.NewGuid():N}.103k");
+        try
+        {
+            NeuromorphicModelPersistence.SaveBinary(net, path);
+            long bytes = new FileInfo(path).Length;
+            Assert.True(bytes < 160 * 1024, $"Expected compact CSR v2 .103k < 160 KB, got {bytes / 1024.0:F1} KB");
+
+            using var loaded = NeuromorphicModelPersistence.LoadBinary(path);
+            float[] actual = loaded.Predict(x);
+            for (int k = 0; k < expected.Length; k++)
+                Assert.Equal(expected[k], actual[k], 6);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void PredictBatch_MatchesSinglePredict_InParallel()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(16, 24), new(24, 4) };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 7);
+        var rng = new Random(99);
+        var batch = new float[48][];
+        for (int i = 0; i < batch.Length; i++)
+        {
+            batch[i] = new float[16];
+            for (int d = 0; d < 16; d++)
+                batch[i][d] = rng.NextDouble() > 0.5 ? (float)rng.NextDouble() : 0f;
+        }
+
+        float[][] batchOut = net.PredictBatch(batch);
+        Assert.Equal(48, batchOut.Length);
+        for (int i = 0; i < batch.Length; i++)
+        {
+            float[] single = net.Predict(batch[i]);
+            for (int k = 0; k < 4; k++)
+                Assert.Equal(single[k], batchOut[i][k], 7);
+        }
+    }
+
     private static float[] ReferencePerSynapseExpForward(NeuromorphicFeedforwardNetwork net, float[] input)
     {
         var cfg = net.Config;
@@ -1117,5 +1178,250 @@ public class Alpha3CorrectnessFixesTests
             curVals = act;
         }
         return curVals;
+    }
+
+    [Fact]
+    public void BinaryPersistence_SparseV2_WithAdam_RoundTripAndNextTrainStepIdentical()
+    {
+        var conns1 = new List<(int Src, int Dst)>
+        {
+            (3, 1), (0, 0), (2, 0), (1, 1), (4, 2), (0, 2), (5, 3), (2, 3)
+        };
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(6, 4, conns1),
+            new(4, 2)
+        };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 42);
+        var x = new[] { 0.8f, 0.2f, 0.9f, 0.1f, 0.5f, 0.4f };
+        var y = new[] { 0.9f, 0.1f };
+
+        var bx = new[] { x };
+        var by = new[] { y };
+        for (int s = 0; s < 3; s++)
+            net.TrainStep(bx, by, learningRate: 0.01f, stdpRate: 0f);
+
+        string path = Path.Combine(Path.GetTempPath(), $"103k_adam_{Guid.NewGuid():N}.103k");
+        try
+        {
+            NeuromorphicModelPersistence.SaveBinaryCheckpoint(net, path);
+            using var loaded = NeuromorphicModelPersistence.LoadBinary(path);
+
+            float lossOrig = net.TrainStep(bx, by, learningRate: 0.01f, stdpRate: 0f);
+            float lossLoaded = loaded.TrainStep(bx, by, learningRate: 0.01f, stdpRate: 0f);
+            Assert.Equal(lossOrig, lossLoaded, 6);
+
+            float[] predOrig = net.Predict(x);
+            float[] predLoaded = loaded.Predict(x);
+            for (int k = 0; k < predOrig.Length; k++)
+                Assert.Equal(predOrig[k], predLoaded[k], 6);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void BinaryPersistence_SparseV2_LargeInputDim_FallbackToInt32_And_EmptyRows_And_Int8()
+    {
+        // InputDim > 65535 forces int32 ColIndices, plus empty row (row 1 has 0 connections)
+        var conns = new List<(int Src, int Dst)>
+        {
+            (10, 0), (66000, 0), (69999, 2), (100, 2)
+        };
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(70000, 3, conns),
+            new(3, 1)
+        };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 11);
+        var x = new float[70000];
+        x[10] = 0.7f;
+        x[66000] = 0.5f;
+        x[69999] = 0.9f;
+        float[] expected = net.Predict(x);
+
+        string pathF32 = Path.Combine(Path.GetTempPath(), $"103k_big_{Guid.NewGuid():N}.103k");
+        string pathI8 = Path.Combine(Path.GetTempPath(), $"103k_i8_{Guid.NewGuid():N}.103k");
+        try
+        {
+            NeuromorphicModelPersistence.SaveBinary(net, pathF32, quantizeInt8: false);
+            using var loadedF32 = NeuromorphicModelPersistence.LoadBinary(pathF32);
+            Assert.Equal(expected[0], loadedF32.Predict(x)[0], 6);
+
+            NeuromorphicModelPersistence.SaveBinary(net, pathI8, quantizeInt8: true);
+            using var loadedI8 = NeuromorphicModelPersistence.LoadBinary(pathI8);
+            Assert.True(MathF.Abs(expected[0] - loadedI8.Predict(x)[0]) < 0.05f);
+        }
+        finally
+        {
+            if (File.Exists(pathF32)) File.Delete(pathF32);
+            if (File.Exists(pathI8)) File.Delete(pathI8);
+        }
+    }
+
+    [Fact]
+    public void BinaryPersistence_V1Fixture_LoadsCorrectly()
+    {
+        var conns = new List<(int Src, int Dst)> { (0, 0), (2, 0), (1, 1) };
+        var maps = new List<NeuromorphicLayerMap> { new(4, 2, conns) };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 5);
+        var x = new[] { 0.8f, 0.3f, 0.6f, 0.1f };
+        float[] expected = net.Predict(x);
+
+        string path = Path.Combine(Path.GetTempPath(), $"103k_v1_{Guid.NewGuid():N}.103k");
+        try
+        {
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write))
+            using (var bw = new BinaryWriter(fs))
+            {
+                bw.Write(0x4B333031u); // "103K"
+                bw.Write((byte)1);     // version 1
+                bw.Write((byte)0);     // flags: no optimizer, no int8
+                bw.Write(0);           // adamStep
+                var cfg = net.Config;
+                bw.Write(cfg.BaseThreshold);
+                bw.Write(cfg.MembraneDecay);
+                bw.Write(cfg.LateralInhibitionFactor);
+                bw.Write(cfg.ThresholdAdaptationRate);
+                bw.Write(cfg.ThresholdDecay);
+                bw.Write(cfg.MaxDeliberationSteps);
+                bw.Write(cfg.EarlyExitConfidenceThreshold);
+                bw.Write(cfg.TimeWindow);
+                bw.Write((byte)cfg.ExecutionMode);
+                bw.Write((byte)cfg.EncodingMode);
+                bw.Write(cfg.GlobalEncodingScale);
+                bw.Write(cfg.EnableStdpDepression);
+                bw.Write(false); bw.Write(false); bw.Write(false); bw.Write(false); // min/max
+                bw.Write(1); // layerCount
+                bw.Write(4); bw.Write(2); bw.Write(false); // inDim, outDim, !isFull
+                var layer = net.Layers[0];
+                bw.Write(layer.ActiveConnectionCount);
+                for (int j = 0; j < 2; j++)
+                    for (int r = layer.RowOffsets![j]; r < layer.RowOffsets[j + 1]; r++)
+                    {
+                        bw.Write(layer.ColIndices![r]);
+                        bw.Write(j);
+                    }
+                for (int i = 0; i < layer.RawWeights.Length; i++)
+                    bw.Write(layer.RawWeights[i]);
+                for (int j = 0; j < 2; j++)
+                    bw.Write(layer.Biases[j]);
+            }
+
+            using var loaded = NeuromorphicModelPersistence.LoadBinary(path);
+            float[] actual = loaded.Predict(x);
+            for (int k = 0; k < expected.Length; k++)
+                Assert.Equal(expected[k], actual[k], 6);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void BinaryPersistence_CorruptOrMalformedV2_ThrowsInvalidDataException()
+    {
+        var maps = new List<NeuromorphicLayerMap>
+        {
+            new(4, 2, new List<(int, int)> { (0, 0), (2, 0), (1, 1) })
+        };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 3);
+        string basePath = Path.Combine(Path.GetTempPath(), $"103k_base_{Guid.NewGuid():N}.103k");
+        string testPath = Path.Combine(Path.GetTempPath(), $"103k_bad_{Guid.NewGuid():N}.103k");
+        try
+        {
+            NeuromorphicModelPersistence.SaveBinary(net, basePath);
+            byte[] valid = File.ReadAllBytes(basePath);
+
+            // 1. Truncated
+            File.WriteAllBytes(testPath, valid[..^5]);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.LoadBinary(testPath));
+
+            // 2. Trailing bytes
+            byte[] withTrailing = new byte[valid.Length + 3];
+            Array.Copy(valid, withTrailing, valid.Length);
+            File.WriteAllBytes(testPath, withTrailing);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.LoadBinary(testPath));
+
+            // Layer 0 at end: activeCount(4)+useUshort(1)+rowOffsets(3*4)+colIndices(3*2)+weights(3*4)+biases(2*4)
+            int colIndicesOffset = valid.Length - (2 * 4) - (3 * 4) - (3 * 2);
+            int rowOffsetsOffset = colIndicesOffset - (3 * 4);
+            int activeCountOffset = rowOffsetsOffset - 5;
+
+            // 3. Impossible activeCount
+            byte[] badActive = (byte[])valid.Clone();
+            BitConverter.TryWriteBytes(badActive.AsSpan(activeCountOffset, 4), 999);
+            File.WriteAllBytes(testPath, badActive);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.LoadBinary(testPath));
+
+            // 4. rowOffsets[outDim] != activeCount
+            byte[] badLastOffset = (byte[])valid.Clone();
+            BitConverter.TryWriteBytes(badLastOffset.AsSpan(rowOffsetsOffset + 8, 4), 2);
+            File.WriteAllBytes(testPath, badLastOffset);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.LoadBinary(testPath));
+
+            // 5. Non-monotonic rowOffsets (rowOffsets[1] = 4 > activeCount=3)
+            byte[] badMono = (byte[])valid.Clone();
+            BitConverter.TryWriteBytes(badMono.AsSpan(rowOffsetsOffset + 4, 4), 4);
+            File.WriteAllBytes(testPath, badMono);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.LoadBinary(testPath));
+
+            // 6. Out-of-range ColIndex (>= inDim=4)
+            byte[] badCol = (byte[])valid.Clone();
+            BitConverter.TryWriteBytes(badCol.AsSpan(colIndicesOffset, 2), (ushort)9);
+            File.WriteAllBytes(testPath, badCol);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.LoadBinary(testPath));
+
+            // 7. Duplicate ColIndex in row 0
+            byte[] dupCol = (byte[])valid.Clone();
+            BitConverter.TryWriteBytes(dupCol.AsSpan(colIndicesOffset + 2, 2), (ushort)0);
+            File.WriteAllBytes(testPath, dupCol);
+            Assert.Throws<InvalidDataException>(() => NeuromorphicModelPersistence.LoadBinary(testPath));
+        }
+        finally
+        {
+            if (File.Exists(basePath)) File.Delete(basePath);
+            if (File.Exists(testPath)) File.Delete(testPath);
+        }
+    }
+
+    [Fact]
+    public void PredictBatch_ValidationIsAtomic_And_SupportsMaxDegreeOfParallelism()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(4, 3), new(3, 2) };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 9);
+
+        var dests = new float[20][];
+        var inputs = new float[20][];
+        for (int i = 0; i < 20; i++)
+        {
+            inputs[i] = new[] { 0.1f, 0.2f, 0.3f, 0.4f };
+            dests[i] = new[] { -99f, -99f };
+        }
+        inputs[15][2] = float.NaN;
+
+        // Validation must fail BEFORE any destination is modified
+        Assert.Throws<ArgumentOutOfRangeException>(() => net.PredictBatch(inputs, dests));
+        Assert.Equal(-99f, dests[0][0]);
+
+        // Empty batch is no-op
+        net.PredictBatch(Array.Empty<float[]>(), Array.Empty<float[]>());
+
+        // Invalid maxDegreeOfParallelism
+        inputs[15][2] = 0.3f;
+        Assert.Throws<ArgumentOutOfRangeException>(() => net.PredictBatch(inputs, dests, maxDegreeOfParallelism: 0));
+
+        // Sequential vs MaxDegreeOfParallelism=2 match
+        var destSeq = new float[20][];
+        var destPar = new float[20][];
+        for (int i = 0; i < 20; i++) { destSeq[i] = new float[2]; destPar[i] = new float[2]; }
+        net.PredictBatch(inputs, destSeq, maxDegreeOfParallelism: 1);
+        net.PredictBatch(inputs, destPar, maxDegreeOfParallelism: 2);
+        for (int i = 0; i < 20; i++)
+            for (int k = 0; k < 2; k++)
+                Assert.Equal(destSeq[i][k], destPar[i][k], 6);
     }
 }

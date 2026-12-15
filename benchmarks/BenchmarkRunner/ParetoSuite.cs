@@ -6,6 +6,8 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using _103KNN.Neuromorphic.Core;
+using _103KNN.Neuromorphic.Recurrent;
+using _103KNN.Neuromorphic.Reservoir;
 using _103KNN.Neuromorphic.Training;
 
 namespace BenchmarkRunnerApp;
@@ -23,8 +25,6 @@ internal sealed class SimdMlpBaseline
     private readonly float[][] _adamV;
     private readonly float[][] _biasM;
     private readonly float[][] _biasV;
-    private readonly int[][]?[] _rowOffsets;
-    private readonly int[][]?[] _colIndices;
     private readonly int[]?[] _csrRowOffsets;
     private readonly int[]?[] _csrColIndices;
     private readonly float[][] _acts;
@@ -136,8 +136,6 @@ internal sealed class SimdMlpBaseline
                 bytes += _csrRowOffsets[l]!.Length * 4L + _csrColIndices[l]!.Length * 4L;
         }
         BinaryBytesWithIndices = bytes;
-        _rowOffsets = null!;
-        _colIndices = null!;
     }
 
     public float[] Predict(ReadOnlySpan<float> input)
@@ -418,16 +416,17 @@ internal static class ParetoSuite
         }
 
         Console.WriteLine($"### {title}");
-        Console.WriteLine("| Architecture | Tuned LR | Test MSE (mean ± std) | Fails | Params | Eff. SynOps | LIF Fired | Model KB | Alloc B/inf | B=1 Med (µs) | B=64 Med (µs/s) |");
-        Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        Console.WriteLine("| Architecture | Tuned LR | Test MSE (mean ± std) | Fails | Params | Eff. SynOps | LIF Fired | Model KB | Alloc B/inf | B=1 Med (µs) | B=1 p95 (µs) | B=64 Med (µs/s) |");
+        Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
         foreach (var e in entries)
         {
             e.B1SamplesUs.Sort();
             e.B64SamplesUs.Sort();
             double b1Med = e.B1SamplesUs[e.B1SamplesUs.Count / 2];
+            double b1P95 = e.B1SamplesUs[Math.Min((int)(e.B1SamplesUs.Count * 0.95), e.B1SamplesUs.Count - 1)];
             double b64Med = e.B64SamplesUs[e.B64SamplesUs.Count / 2];
             string lifStr = e.LifFired >= 0 ? e.LifFired.ToString("N0") : "-";
-            Console.WriteLine($"| {e.Name} | {e.BestLr:F3} | {Mean(e.TestMses):F5} ± {Std(e.TestMses):F5} | {e.Failures}/{Seeds.Length} | {e.Params:N0} | {e.EffSynOps:N0} | {lifStr} | {e.ModelKb:F1} | {e.AllocBytesPerInfer} | {b1Med:F2} | {b64Med:F2} |");
+            Console.WriteLine($"| {e.Name} | {e.BestLr:F3} | {Mean(e.TestMses):F5} ± {Std(e.TestMses):F5} | {e.Failures}/{Seeds.Length} | {e.Params:N0} | {e.EffSynOps:N0} | {lifStr} | {e.ModelKb:F1} | {e.AllocBytesPerInfer} | {b1Med:F2} | {b1P95:F2} | {b64Med:F2} |");
         }
         Console.WriteLine();
     }
@@ -675,5 +674,207 @@ internal static class ParetoSuite
         if (a.Length <= 1) return 0;
         double m = a.Average();
         return Math.Sqrt(a.Sum(x => (x - m) * (x - m)) / (a.Length - 1));
+    }
+
+    public static void RunTemporal() => TemporalSuite.Run();
+
+    private static void RunTemporalDataset(string title, string fileName)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !Directory.Exists(Path.Combine(dir.FullName, "datasets")))
+            dir = dir.Parent;
+        string path = Path.Combine(dir!.FullName, "datasets", "standard", "temporal", fileName);
+
+        var xs = new List<float[]>();
+        var ys = new List<float[]>();
+        foreach (string line in File.ReadLines(path))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var parts = line.Split(',');
+            if (parts.Length < 2 || !float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float xVal)) continue;
+            if (!float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float yVal)) continue;
+            xs.Add(new[] { xVal });
+            ys.Add(new[] { yVal });
+        }
+
+        int nTr = (int)(xs.Count * 0.70);
+        var trX = xs.Take(nTr).ToArray();
+        var trY = ys.Take(nTr).ToArray();
+        var teX = xs.Skip(nTr).ToArray();
+        var teY = ys.Skip(nTr).ToArray();
+
+        Console.WriteLine($"### {title} (Train={trX.Length}, Test={teX.Length})");
+        Console.WriteLine("| Architecture | Train MSE | Test MSE | Train Time (ms) | Step Med (µs) |");
+        Console.WriteLine("|---|---:|---:|---:|---:|");
+
+        // 1. NeuromorphicRecurrentNetwork (BPTT + Adam)
+        using var rec = new NeuromorphicRecurrentNetwork(1, 32, 1, seed: 103);
+        var swRec = Stopwatch.StartNew();
+        double recTrainMse = 0;
+        for (int ep = 0; ep < 60; ep++)
+            recTrainMse = rec.TrainSequence(trX, trY, learningRate: 0.01f, stdpRate: 0f, truncationLength: 20);
+        swRec.Stop();
+        var recPreds = rec.ProcessSequence(teX);
+        double recTestMse = EvalSeqMse(recPreds, teY);
+        double recStepUs = MeasureStepMedian(x => rec.Step(x), teX);
+        Console.WriteLine($"| NeuromorphicRecurrent (H=32, BPTT+Adam) | {recTrainMse:F6} | {recTestMse:F6} | {swRec.Elapsed.TotalMilliseconds:F1} | {recStepUs:F2} |");
+
+        // 2. NeuromorphicReservoirNetwork (Ridge)
+        using var res = new NeuromorphicReservoirNetwork(1, 100, 1, seed: 103);
+        var swRes = Stopwatch.StartNew();
+        double resTrainMse = res.TrainReadout(trX, trY, ridgeLambda: 1e-4f);
+        swRes.Stop();
+        var resPreds = res.ProcessSequence(teX);
+        double resTestMse = EvalSeqMse(resPreds, teY);
+        double resStepUs = MeasureStepMedian(x => res.Step(x), teX);
+        Console.WriteLine($"| NeuromorphicReservoir (R=100, Ridge) | {resTrainMse:F6} | {resTestMse:F6} | {swRes.Elapsed.TotalMilliseconds:F1} | {resStepUs:F2} |");
+        Console.WriteLine();
+    }
+
+    private static double EvalSeqMse(float[][] preds, float[][] targets)
+    {
+        double sq = 0;
+        for (int i = 0; i < preds.Length; i++)
+        {
+            double e = preds[i][0] - targets[i][0];
+            sq += e * e;
+        }
+        return sq / preds.Length;
+    }
+
+    private static double MeasureStepMedian(Func<float[], float[]> stepFn, float[][] seq)
+    {
+        for (int w = 0; w < 200; w++) _ = stepFn(seq[w % seq.Length]);
+        const int N = 1000;
+        var times = new double[N];
+        for (int i = 0; i < N; i++)
+        {
+            var x = seq[i % seq.Length];
+            long t0 = Stopwatch.GetTimestamp();
+            _ = stepFn(x);
+            long t1 = Stopwatch.GetTimestamp();
+            times[i] = (t1 - t0) * 1_000_000.0 / Stopwatch.Frequency;
+        }
+        Array.Sort(times);
+        return times[N / 2];
+    }
+
+    public static void RunBatchAndSize()
+    {
+        Console.WriteLine("=== CSR v2 Exact Size & PredictBatch Scaling (Large 784-256-128-10) ===");
+        Console.WriteLine($"CPU logical processors: {Environment.ProcessorCount}");
+        Console.WriteLine();
+
+        // 1. Exact Model Size for Large 784-256-128-10 at 10% density
+        int[] sizes = { 784, 256, 128, 10 };
+        var maps10 = BuildMaps(sizes, 0.10f, seed: 103);
+        using var net10 = new NeuromorphicFeedforwardNetwork(maps10, new CognitiveConfig { ExecutionMode = NeuromorphicExecutionMode.StrictSpiking }, seed: 103);
+        long activeConns = 0;
+        long outBiasCount = 0;
+        long v1Bytes = 60; // header(60)
+        long mlpCsrUshortBytes = 0;
+        for (int l = 0; l < net10.Layers.Count; l++)
+        {
+            var layer = net10.Layers[l];
+            outBiasCount += layer.OutputDim;
+            if (layer.IsFullyConnected)
+            {
+                long wCount = (long)layer.InputDim * layer.OutputDim;
+                activeConns += wCount;
+                v1Bytes += 9 + wCount * 4 + layer.OutputDim * 4;
+                mlpCsrUshortBytes += wCount * 4 + layer.OutputDim * 4;
+            }
+            else
+            {
+                int ac = layer.ActiveConnectionCount;
+                activeConns += ac;
+                v1Bytes += 9 + 4 + (long)ac * 8 + (long)ac * 4 + layer.OutputDim * 4;
+                mlpCsrUshortBytes += (long)(layer.OutputDim + 1) * 4 + (long)ac * 2 + (long)ac * 4 + layer.OutputDim * 4;
+            }
+        }
+
+        string tmpF32 = Path.Combine(Path.GetTempPath(), $"103k_size_f32_{Guid.NewGuid():N}.103k");
+        string tmpI8 = Path.Combine(Path.GetTempPath(), $"103k_size_i8_{Guid.NewGuid():N}.103k");
+        long v2F32Bytes, v2I8Bytes;
+        try
+        {
+            NeuromorphicModelPersistence.SaveBinary(net10, tmpF32, quantizeInt8: false);
+            NeuromorphicModelPersistence.SaveBinary(net10, tmpI8, quantizeInt8: true);
+            v2F32Bytes = new FileInfo(tmpF32).Length;
+            v2I8Bytes = new FileInfo(tmpI8).Length;
+        }
+        finally
+        {
+            if (File.Exists(tmpF32)) File.Delete(tmpF32);
+            if (File.Exists(tmpI8)) File.Delete(tmpI8);
+        }
+
+        Console.WriteLine($"### Model Size: Large 784-256-128-10 @ 10% density (ActiveConns={activeConns}, Biases={outBiasCount})");
+        Console.WriteLine("| Format | Bytes | KB (1024) | Notes |");
+        Console.WriteLine("|---|---:|---:|---|");
+        Console.WriteLine($"| `.103k` v1 (int32 Src/Dst pairs, float32) | {v1Bytes} | {v1Bytes / 1024.0:F2} | Legacy pair-list format |");
+        Console.WriteLine($"| `.103k` v2 (CSR ushort ColIdx, float32) | {v2F32Bytes} | {v2F32Bytes / 1024.0:F2} | Includes 60B header + layer metadata |");
+        Console.WriteLine($"| `.103k` v2 (CSR ushort ColIdx, int8) | {v2I8Bytes} | {v2I8Bytes / 1024.0:F2} | Quantized int8 weights + per-layer scale |");
+        Console.WriteLine($"| CSR MLP raw payload (ushort ColIdx, float32) | {mlpCsrUshortBytes} | {mlpCsrUshortBytes / 1024.0:F2} | Same CSR accounting without file header |");
+        Console.WriteLine();
+
+        // 2. PredictBatch Scaling across B = 1, 8, 16, 64, 256 (80% sparse input)
+        var mapsDense = BuildMaps(sizes, 1.0f, seed: 103);
+        var maps30 = BuildMaps(sizes, 0.30f, seed: 103);
+        using var netHybrid = new NeuromorphicFeedforwardNetwork(mapsDense, new CognitiveConfig { ExecutionMode = NeuromorphicExecutionMode.Hybrid }, seed: 103);
+        using var netStrict30 = new NeuromorphicFeedforwardNetwork(maps30, new CognitiveConfig { ExecutionMode = NeuromorphicExecutionMode.StrictSpiking }, seed: 103);
+        var mlpDense = new SimdMlpBaseline(mapsDense, seed: 103);
+        var mlpCsr30 = new SimdMlpBaseline(maps30, seed: 103);
+
+        var rng = new Random(103);
+        int[] batchSizes = { 1, 8, 16, 64, 256 };
+        Console.WriteLine($"### Batch Inference Latency & Per-Sample Cost (Large 784-256-128-10, 80% sparse input)");
+        Console.WriteLine($"| Batch | 103KNN Hybrid Seq (1T) µs/sample | 103KNN Hybrid Batch ({Environment.ProcessorCount}T) µs/sample | 103KNN Strict30 Seq (1T) µs/sample | 103KNN Strict30 Batch ({Environment.ProcessorCount}T) µs/sample | SIMD MLP (1T) µs/sample | CSR MLP 30% (1T) µs/sample |");
+        Console.WriteLine("|---:|---:|---:|---:|---:|---:|---:|");
+
+        foreach (int b in batchSizes)
+        {
+            var inputs = new float[b][];
+            var dests = new float[b][];
+            for (int i = 0; i < b; i++)
+            {
+                inputs[i] = new float[784];
+                dests[i] = new float[10];
+                for (int d = 0; d < 784; d++)
+                    inputs[i][d] = rng.NextDouble() >= 0.80 ? (float)rng.NextDouble() : 0f;
+            }
+
+            double hybSeq = MeasureBatchPerSample(b, () => netHybrid.PredictBatch(inputs, dests, maxDegreeOfParallelism: 1));
+            double hybPar = MeasureBatchPerSample(b, () => netHybrid.PredictBatch(inputs, dests, maxDegreeOfParallelism: -1));
+            double strSeq = MeasureBatchPerSample(b, () => netStrict30.PredictBatch(inputs, dests, maxDegreeOfParallelism: 1));
+            double strPar = MeasureBatchPerSample(b, () => netStrict30.PredictBatch(inputs, dests, maxDegreeOfParallelism: -1));
+            double mlpD = MeasureBatchPerSample(b, () =>
+            {
+                for (int i = 0; i < b; i++) _ = mlpDense.Predict(inputs[i]);
+            });
+            double mlpC = MeasureBatchPerSample(b, () =>
+            {
+                for (int i = 0; i < b; i++) _ = mlpCsr30.Predict(inputs[i]);
+            });
+
+            Console.WriteLine($"| {b} | {hybSeq:F2} | {hybPar:F2} | {strSeq:F2} | {strPar:F2} | {mlpD:F2} | {mlpC:F2} |");
+        }
+        Console.WriteLine();
+    }
+
+    private static double MeasureBatchPerSample(int batchSize, Action action)
+    {
+        for (int w = 0; w < 20; w++) action();
+        const int iters = 150;
+        var times = new double[iters];
+        for (int i = 0; i < iters; i++)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            action();
+            long t1 = Stopwatch.GetTimestamp();
+            times[i] = ((t1 - t0) * 1_000_000.0 / Stopwatch.Frequency) / batchSize;
+        }
+        Array.Sort(times);
+        return times[iters / 2];
     }
 }

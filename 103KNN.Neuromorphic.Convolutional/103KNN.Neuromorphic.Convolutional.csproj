@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
 
     <PackageId>103KNN.Neuromorphic.Convolutional</PackageId>
-    <Version>1.0.1-alpha.3</Version>
+    <Version>$(NeuromorphicPackageVersion)</Version>
     <Authors>Erisnel Lora Sugve</Authors>
     <Company>sharkcode1001</Company>
     <Copyright>Copyright (c) 2024-2026 Erisnel Lora Sugve</Copyright>

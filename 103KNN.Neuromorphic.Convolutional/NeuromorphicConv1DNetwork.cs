@@ -16,7 +16,7 @@ public sealed partial class NeuromorphicConv1DNetwork : IDisposable
     private readonly List<Conv1DLayer> _layers;
     private readonly CognitiveConfig _config;
     private readonly ThreadLocal<ConvScratch> _scratchLocal;
-    private ThreadLocal<ConvTrainScratch> _trainScratchLocal;
+    private ThreadLocal<ConvTrainScratch>? _trainScratchLocal;
     private int _adamStep;
     private bool _disposed;
 

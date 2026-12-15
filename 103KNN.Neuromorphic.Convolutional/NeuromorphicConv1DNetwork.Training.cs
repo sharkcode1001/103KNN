@@ -50,12 +50,12 @@ public sealed partial class NeuromorphicConv1DNetwork
         {
             Parallel.For(0, batchSize, b =>
             {
-                ProcessTrainSample(batchInputs[b], batchTargets[b], stdpRate, _trainScratchLocal.Value!);
+                ProcessTrainSample(batchInputs[b], batchTargets[b], stdpRate, _trainScratchLocal!.Value!);
             });
         }
         else
         {
-            var scratch = _trainScratchLocal.Value!;
+            var scratch = _trainScratchLocal!.Value!;
             for (int b = 0; b < batchSize; b++)
             {
                 ProcessTrainSample(batchInputs[b], batchTargets[b], stdpRate, scratch);

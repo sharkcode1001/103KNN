@@ -313,7 +313,7 @@ public static class NeuromorphicModelPersistence
     }
 
     private const uint BinaryMagic = 0x4B333031; // "103K"
-    private const byte BinaryFormatVersion = 1;
+    private const byte BinaryFormatVersion = 2;
 
     /// <summary>
     /// Guarda el modelo en formato binario compacto (<c>.103k</c>) para inferencia,
@@ -410,17 +410,29 @@ public static class NeuromorphicModelPersistence
                     }
                     else
                     {
-                        var conns = map.Connections;
-                        bw.Write(conns.Count);
-                        var activeWeights = new float[conns.Count];
-                        for (int c = 0; c < conns.Count; c++)
+                        // Binary v2: compact CSR (RowOffsets + ushort/int32 ColIndices + RawWeights already in CSR order)
+                        int activeCount = layer.ActiveConnectionCount;
+                        bool useUshortCols = layer.InputDim <= ushort.MaxValue;
+                        bw.Write(activeCount);
+                        bw.Write(useUshortCols);
+
+                        int[] rowOffsets = layer.RowOffsets!;
+                        for (int j = 0; j <= layer.OutputDim; j++)
+                            bw.Write(rowOffsets[j]);
+
+                        int[] colIndices = layer.ColIndices!;
+                        if (useUshortCols)
                         {
-                            var (src, dst) = conns[c];
-                            bw.Write(src);
-                            bw.Write(dst);
-                            activeWeights[c] = layer.GetWeight(src, dst);
+                            for (int c = 0; c < activeCount; c++)
+                                bw.Write((ushort)colIndices[c]);
                         }
-                        WriteWeightSlice(bw, activeWeights, quantizeInt8);
+                        else
+                        {
+                            for (int c = 0; c < activeCount; c++)
+                                bw.Write(colIndices[c]);
+                        }
+
+                        WriteWeightSlice(bw, layer.RawWeights, quantizeInt8);
                     }
 
                     for (int j = 0; j < layer.OutputDim; j++)
@@ -428,21 +440,8 @@ public static class NeuromorphicModelPersistence
 
                     if (includeOptimizerState)
                     {
-                        if (layer.IsFullyConnected)
-                        {
-                            for (int i = 0; i < layer.AdamM.Length; i++) bw.Write(layer.AdamM[i]);
-                            for (int i = 0; i < layer.AdamV.Length; i++) bw.Write(layer.AdamV[i]);
-                        }
-                        else
-                        {
-                            foreach (var (src, dst) in map.Connections)
-                            {
-                                int sIdx = layer.FindSparseIndex(src, dst);
-                                bw.Write(sIdx >= 0 ? layer.AdamM[sIdx] : 0f);
-                                bw.Write(sIdx >= 0 ? layer.AdamV[sIdx] : 0f);
-                            }
-                        }
-
+                        for (int i = 0; i < layer.AdamM.Length; i++) bw.Write(layer.AdamM[i]);
+                        for (int i = 0; i < layer.AdamV.Length; i++) bw.Write(layer.AdamV[i]);
                         for (int j = 0; j < layer.OutputDim; j++) bw.Write(layer.BiasM[j]);
                         for (int j = 0; j < layer.OutputDim; j++) bw.Write(layer.BiasV[j]);
                     }
@@ -471,12 +470,19 @@ public static class NeuromorphicModelPersistence
             bw.Write(arr[i]);
     }
 
-    private static float[]? ReadNullableFloatArray(BinaryReader br, int expectedLen, string name)
+    private static void EnsureRemainingBytes(Stream stream, long requiredBytes, string context)
+    {
+        if (requiredBytes < 0 || requiredBytes > stream.Length - stream.Position)
+            throw new InvalidDataException($"Datos binarios insuficientes o longitud corrupta al leer {context}.");
+    }
+
+    private static float[]? ReadNullableFloatArrayChecked(BinaryReader br, Stream stream, string name)
     {
         if (!br.ReadBoolean()) return null;
         int len = br.ReadInt32();
-        if (len != expectedLen)
-            throw new InvalidDataException($"{name}: longitud {len} no coincide con {expectedLen}.");
+        if (len <= 0)
+            throw new InvalidDataException($"{name}: longitud inválida ({len}).");
+        EnsureRemainingBytes(stream, (long)len * sizeof(float), name);
         var arr = new float[len];
         for (int i = 0; i < len; i++)
         {
@@ -553,7 +559,7 @@ public static class NeuromorphicModelPersistence
                 throw new InvalidDataException("Encabezado binario inválido (no es un modelo 103K).");
 
             byte version = br.ReadByte();
-            if (version != BinaryFormatVersion)
+            if (version != 1 && version != BinaryFormatVersion)
                 throw new InvalidDataException($"Versión binaria no soportada: {version}.");
 
             byte flags = br.ReadByte();
@@ -577,36 +583,15 @@ public static class NeuromorphicModelPersistence
                 EnableStdpDepression = br.ReadBoolean()
             };
 
-            bool hasMinIn = br.ReadBoolean();
-            float[]? minIn = null, maxIn = null, minOut = null, maxOut = null;
-            if (hasMinIn)
-            {
-                int len = br.ReadInt32();
-                minIn = new float[len];
-                for (int i = 0; i < len; i++) minIn[i] = br.ReadSingle();
-            }
-            if (br.ReadBoolean())
-            {
-                int len = br.ReadInt32();
-                maxIn = new float[len];
-                for (int i = 0; i < len; i++) maxIn[i] = br.ReadSingle();
-            }
-            if (br.ReadBoolean())
-            {
-                int len = br.ReadInt32();
-                minOut = new float[len];
-                for (int i = 0; i < len; i++) minOut[i] = br.ReadSingle();
-            }
-            if (br.ReadBoolean())
-            {
-                int len = br.ReadInt32();
-                maxOut = new float[len];
-                for (int i = 0; i < len; i++) maxOut[i] = br.ReadSingle();
-            }
+            float[]? minIn = ReadNullableFloatArrayChecked(br, fs, nameof(minIn));
+            float[]? maxIn = ReadNullableFloatArrayChecked(br, fs, nameof(maxIn));
+            float[]? minOut = ReadNullableFloatArrayChecked(br, fs, nameof(minOut));
+            float[]? maxOut = ReadNullableFloatArrayChecked(br, fs, nameof(maxOut));
 
             int layerCount = br.ReadInt32();
             if (layerCount <= 0)
                 throw new InvalidDataException("El modelo binario no contiene capas válidas.");
+            EnsureRemainingBytes(fs, (long)layerCount * 9, "encabezados de capas");
 
             var maps = new List<NeuromorphicLayerMap>(layerCount);
             var layerPayloads = new List<(bool IsFull, List<(int Src, int Dst)>? SparseConns, float[] Weights, float[] Biases, float[]? AdamM, float[]? AdamV, float[]? BiasM, float[]? BiasV)>(layerCount);
@@ -624,7 +609,12 @@ public static class NeuromorphicModelPersistence
 
                 if (isFull)
                 {
-                    int total = checked(inDim * outDim);
+                    long totalLong = (long)inDim * outDim;
+                    if (totalLong > int.MaxValue)
+                        throw new InvalidDataException($"Capa {l}: tamaño de matriz densa excede el límite soportado.");
+                    int total = (int)totalLong;
+                    long weightBytes = quantizeInt8 ? sizeof(float) + totalLong : totalLong * sizeof(float);
+                    EnsureRemainingBytes(fs, weightBytes, $"pesos densos de capa {l}");
                     weights = new float[total];
                     ReadWeightSlice(br, weights, total, quantizeInt8);
                     maps.Add(new NeuromorphicLayerMap(inDim, outDim));
@@ -632,22 +622,63 @@ public static class NeuromorphicModelPersistence
                 else
                 {
                     int activeCount = br.ReadInt32();
-                    if (activeCount <= 0)
-                        throw new InvalidDataException($"Capa {l}: la capa dispersa debe tener al menos una conexión.");
-                    sparseConns = new List<(int Src, int Dst)>(activeCount);
-                    for (int c = 0; c < activeCount; c++)
+                    long maxPossible = (long)inDim * outDim;
+                    if (activeCount <= 0 || activeCount > maxPossible)
+                        throw new InvalidDataException($"Capa {l}: activeCount inválido ({activeCount} para {inDim}x{outDim}).");
+                    if (version == 1)
                     {
-                        int src = br.ReadInt32();
-                        int dst = br.ReadInt32();
-                        if (src < 0 || src >= inDim || dst < 0 || dst >= outDim)
-                            throw new InvalidDataException($"Capa {l}: conexión fuera de rango ({src}->{dst}).");
-                        sparseConns.Add((src, dst));
+                        EnsureRemainingBytes(fs, (long)activeCount * 2 * sizeof(int), $"conexiones v1 de capa {l}");
+                        sparseConns = new List<(int Src, int Dst)>(activeCount);
+                        for (int c = 0; c < activeCount; c++)
+                        {
+                            int src = br.ReadInt32();
+                            int dst = br.ReadInt32();
+                            if (src < 0 || src >= inDim || dst < 0 || dst >= outDim)
+                                throw new InvalidDataException($"Capa {l}: conexión fuera de rango ({src}->{dst}).");
+                            sparseConns.Add((src, dst));
+                        }
                     }
+                    else
+                    {
+                        bool useUshortCols = br.ReadBoolean();
+                        EnsureRemainingBytes(fs, (long)(outDim + 1) * sizeof(int), $"RowOffsets CSR de capa {l}");
+                        var rowOffsets = new int[outDim + 1];
+                        for (int j = 0; j <= outDim; j++)
+                            rowOffsets[j] = br.ReadInt32();
+                        if (rowOffsets[0] != 0 || rowOffsets[outDim] != activeCount)
+                            throw new InvalidDataException($"Capa {l}: encabezados CSR inválidos.");
+
+                        int colBytesPerItem = useUshortCols ? sizeof(ushort) : sizeof(int);
+                        EnsureRemainingBytes(fs, (long)activeCount * colBytesPerItem, $"ColIndices CSR de capa {l}");
+                        sparseConns = new List<(int Src, int Dst)>(activeCount);
+
+                        for (int j = 0; j < outDim; j++)
+                        {
+                            int start = rowOffsets[j];
+                            int end = rowOffsets[j + 1];
+                            if (end < start || end > activeCount)
+                                throw new InvalidDataException($"Capa {l}: desplazamiento CSR inválido en fila {j}.");
+                            int prevSrc = -1;
+                            for (int c = start; c < end; c++)
+                            {
+                                int src = useUshortCols ? br.ReadUInt16() : br.ReadInt32();
+                                if (src < 0 || src >= inDim)
+                                    throw new InvalidDataException($"Capa {l}: índice CSR fuera de rango ({src}).");
+                                if (src <= prevSrc)
+                                    throw new InvalidDataException($"Capa {l}: índice CSR duplicado o desordenado ({src} en fila {j}).");
+                                prevSrc = src;
+                                sparseConns.Add((src, j));
+                            }
+                        }
+                    }
+                    long weightBytes = quantizeInt8 ? sizeof(float) + (long)activeCount : (long)activeCount * sizeof(float);
+                    EnsureRemainingBytes(fs, weightBytes, $"pesos dispersos de capa {l}");
                     weights = new float[activeCount];
                     ReadWeightSlice(br, weights, activeCount, quantizeInt8);
                     maps.Add(new NeuromorphicLayerMap(inDim, outDim, sparseConns));
                 }
 
+                EnsureRemainingBytes(fs, (long)outDim * sizeof(float), $"biases de capa {l}");
                 var biases = new float[outDim];
                 for (int j = 0; j < outDim; j++)
                 {
@@ -661,9 +692,10 @@ public static class NeuromorphicModelPersistence
                 if (includeOptimizerState)
                 {
                     int optLen = isFull ? inDim * outDim : sparseConns!.Count;
+                    EnsureRemainingBytes(fs, ((long)optLen * 2 + (long)outDim * 2) * sizeof(float), $"estado Adam de capa {l}");
                     adamM = new float[optLen];
                     adamV = new float[optLen];
-                    if (isFull)
+                    if (isFull || version >= 2)
                     {
                         for (int i = 0; i < optLen; i++) adamM[i] = br.ReadSingle();
                         for (int i = 0; i < optLen; i++) adamV[i] = br.ReadSingle();
@@ -684,6 +716,9 @@ public static class NeuromorphicModelPersistence
 
                 layerPayloads.Add((isFull, sparseConns, weights, biases, adamM, adamV, biasM, biasV));
             }
+
+            if (fs.Position != fs.Length)
+                throw new InvalidDataException("El archivo binario contiene bytes sobrantes inesperados.");
 
             var network = new NeuromorphicFeedforwardNetwork(maps, cfg);
             for (int l = 0; l < layerCount; l++)

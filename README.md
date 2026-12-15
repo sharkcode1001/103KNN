@@ -11,9 +11,9 @@
 
 ---
 
-> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.2`)**
+> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.4`)**
 >
-> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.2`).**
+> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.4`).**
 > They implement novel neuromorphic architectures under active development.
 >
 > - **API Stability**: Breaking changes may occur in minor versions (`1.0.x` → `1.1.x`)
@@ -46,26 +46,63 @@
 
 ---
 
-## Observed Benchmark Example
+## Measured Benchmarks (`1.0.1-alpha.4`)
 
-Tested on a non-linear 8-input, 4-output sinusoidal regression dataset (`240` samples, topology `8-32-8-4`, `544` connections, `LR = 0.005`, target `MSE <= 0.0001`, max `4000` epochs):
+Reproducible C# benchmarks in `benchmarks/BenchmarkRunner` (`dotnet run -c Release --project benchmarks/BenchmarkRunner -- --pareto` and `--batch-size`), run on **Windows x64 (.NET 10.0, 8 logical CPU cores)**.
 
-| Architecture | Final MSE | Epochs | Total Time | ms / Epoch | Inference (µs/sample) | Ops / Spikes | Result |
-|---|---:|---:|---:|---:|---:|---:|---|
-| **103KNN Neuromorphic** | **0.000099** | **2,324** | 11,254.1 ms | 4.84 ms | **23.6 µs** | **35** | **Lowest MSE** |
-| **NewNow (Dynamic)** | 0.000418 | 4,000 | 19,994.4 ms | 5.00 ms | 117.5 µs | 544 | Completed |
-| **Nowral (Static)** | 0.002571 | 4,000 | 5,082.1 ms | 1.27 ms | 173.0 µs | 544 | Fastest (did not reach target) |
+### 1. Large Crossover (`784-256-128-10`, Single-Thread Interleaved A/B/A/B)
 
-- **7.3× faster single-sample inference** than `Nowral` and **5.0× faster** than `NewNow` (~42,300 inferences/sec on CPU).
-- **Sparse event activity:** `35` spike events per sample (vs. `544` dense synaptic connections in `NewNow`/`Nowral`).
-- **Only architecture** to reach the target `MSE <= 0.0001` on this non-linear task.
-- *(Note: This table reflects a standalone 3-architecture run at `max 4,000` epochs; see [docs/PAPER_EN.md](docs/PAPER_EN.md) for full 6- and 8-architecture runs including `FastTree`, `FastForest`, `Standard MLP`, and `ResNet-Tabular` at `3,000` and `2,000` epochs.)*
+Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation-tuned LR over `[0.002, 0.005, 0.01]`, `C#` pure SIMD/CSR MLP baselines):
+
+| Input Sparsity | Architecture | Test MSE (mean ± std) | Eff. SynOps | Model KB | B=1 Med (µs) | B=1 p95 (µs) |
+|---|---|---:|---:|---:|---:|---:|
+| **0% (Dense)** | C# SIMD MLP (100%) | 0.00061 ± 0.00001 | 235,146 | 918.5 | **81.60** | 121.70 |
+| **0% (Dense)** | C# CSR MLP (10%) | 0.00056 ± 0.00001 | 24,234 | 189.3 | **51.50** | 68.70 |
+| **0% (Dense)** | 103KNN Hybrid (100%) | 0.00056 ± 0.00001 | 234,749 | 918.6 | 219.20 | 390.80 |
+| **0% (Dense)** | 103KNN Hybrid (10%) | 0.00053 ± 0.00002 | 23,838 | **142.9** | 144.90 | 248.10 |
+| **50% Sparse** | C# SIMD MLP (100%) | 0.00275 ± 0.00010 | 235,146 | 918.5 | 77.50 | 103.60 |
+| **50% Sparse** | C# CSR MLP (10%) | 0.00278 ± 0.00001 | 24,234 | 189.3 | **48.70** | 59.40 |
+| **50% Sparse** | 103KNN Hybrid (10%) | 0.00277 ± 0.00007 | 13,635 | **142.9** | 85.00 | 112.30 |
+| **50% Sparse** | 103KNN Strict (30%) | 0.00280 ± 0.00007 | 33,084 | 416.2 | 113.70 | 144.90 |
+| **80% Sparse** | C# SIMD MLP (100%) | 0.00747 ± 0.00023 | 235,146 | 918.5 | 82.30 | 120.50 |
+| **80% Sparse** | C# CSR MLP (30%) | 0.00756 ± 0.00002 | 70,874 | 553.7 | 146.30 | 210.40 |
+| **80% Sparse** | C# CSR MLP (10%) | 0.00766 ± 0.00004 | 24,234 | 189.3 | **51.90** | **62.80** |
+| **80% Sparse** | 103KNN Hybrid (100%) | 0.00806 ± 0.00013 | 74,306 | 918.6 | 73.70 | 103.40 |
+| **80% Sparse** | 103KNN Strict (30%) | 0.00807 ± 0.00010 | 16,166 | 416.2 | **65.40** | 100.80 |
+| **80% Sparse** | 103KNN Hybrid (10%) | 0.00793 ± 0.00007 | **7,541** | **142.9** | 54.50 | 69.70 |
+
+- **Where 103KNN wins:** At **80% sparse inputs**, `103KNN Hybrid (100%)` (`73.70 µs`) and `103KNN Strict (30%)` (`65.40 µs`) beat `C# SIMD MLP (100%)` (`82.30 µs`) and `C# CSR MLP (30%)` (`146.30 µs`) while executing **3.2×–14.5× fewer effective SynOps**.
+- **Where C# MLP wins:** On **dense (`0%`) or `50%` sparse inputs** and on small networks (`8-32-16-1`), `C# SIMD/CSR MLP` remains faster in single-thread latency; at `10%` density `C# CSR MLP (10%)` edges `103KNN Hybrid (10%)` (`51.90 µs` vs `54.50 µs`), while `103KNN` uses `3.2×` fewer SynOps and smaller `.103k` v2 storage (`ushort` indices).
+
+### 2. Compact CSR v2 Binary Format (`.103k`, `784-256-128-10` @ 10% density)
+
+`ActiveConns = 23,840`, `Biases = 394` (backward-compatible with `.103k` v1 reader):
+
+| Format | Exact Bytes | Size (KB) |
+|---|---:|---:|
+| `.103k` v1 (`int32` Src/Dst pairs, `float32`) | 287,755 | 281.01 |
+| `.103k` v2 (CSR `ushort` ColIdx, `float32`) | **146,303** | **142.87** |
+| `.103k` v2 (CSR `ushort` ColIdx, `int8`) | **74,795** | **73.04** |
+| CSR MLP raw payload (`ushort` ColIdx, `float32`, no header) | 146,204 | 142.78 |
+
+### 3. `PredictBatch` Scaling (`Large 784-256-128-10`, 80% Sparse Input, µs/sample)
+
+| Batch | 103KNN Strict30 Seq (1T) | 103KNN Strict30 Batch (8T) | 103KNN Hybrid Batch (8T) | SIMD MLP (1T) | CSR MLP 30% (1T) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 95.70 | 95.10 | 182.40 | 125.70 | 136.10 |
+| 16 | 56.19 | **30.34** | 39.08 | 100.15 | 110.04 |
+| 64 | 60.52 | **23.47** | 44.77 | 96.72 | 93.30 |
+| 256 | 48.11 | **24.21** | 31.13 | 238.67 | 271.09 |
+
+### Known Limitations (Experimental)
+- **Temporal benchmarks (`--temporal`)**: `BenchmarkRunner -- --temporal` includes real generated Mackey-Glass ($\tau=17$), NARMA-10, and Delayed XOR ($d=4, 14$) diagnostics. While `Recurrent` reaches `100%` on Delayed XOR `d=4`, **NARMA-10 (`NRMSE > 1`) and Delayed XOR `d=14` (`~50%`) are not yet solved**, Mackey-Glass 1-step does not beat Persistence, and Reservoir temporal defaults remain under investigation.
+- **Long generalization test suite**: `HybridVsStrictGeneralizationTests` is excluded from fast test runs (`--filter "FullyQualifiedName!~HybridVsStrictGeneralizationTests"`).
 
 ---
 
 ## Solution Structure
 
-- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.2`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
+- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.4`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
   - `103KNN.Neuromorphic.Core/` — Core pure-C# neuromorphic engine (`NeuromorphicFeedforwardNetwork`, `NeuromorphicTrainableNetwork`, `NeuromorphicModelPersistence`, `CognitiveLifNeuron`, `TimeToFirstSpikeEncoder`, `StdpSynapticTrainer`, plus cognitive `Reasoning/`, `Associative/`, and `Text/` modules).
   - `103KNN.Neuromorphic.Recurrent/` — Recurrent SNN (`NeuromorphicRecurrentNetwork`, `NeuromorphicRecurrentBPTT`, experimental: readout + finite-difference recurrent training).
   - `103KNN.Neuromorphic.Convolutional/` — Sparse 1D & 2D Convolutional SNN (`NeuromorphicConv1DNetwork`, `NeuromorphicConv2DNetwork`).
@@ -141,17 +178,18 @@ var maps = new List<NeuromorphicLayerMap>
     new(4, 1)
 };
 
-var net = new NeuromorphicTrainableNetwork(maps);
+var net = new NeuromorphicFeedforwardNetwork(maps);
 
 // 2. Train on normalized [0, 1] mini-batches
-float mse = net.TrainStep(batchInputs, batchTargets, learningRate: 0.005f, stdpRate: 0.002f);
+float mse = net.TrainStep(batchInputs, batchTargets, learningRate: 0.005f, stdpRate: 0f);
 
-// 3. Save model (including Min/Max normalization scales for production)
-NeuromorphicModelPersistence.Save(net, "my_model.json", minIn, maxIn, minOut, maxOut);
+// 3. Save compact binary CSR v2 model (.103k)
+NeuromorphicModelPersistence.SaveBinary(net, "my_model.103k", minIn, maxIn, minOut, maxOut);
 
-// 4. Load in production and run ultra-fast raw inference (~25-40 us)
-var loaded = NeuromorphicModelPersistence.Load("my_model.json");
-float[] prediction = loaded.PredictRaw(rawInputVector);
+// 4. Load in production and run zero-allocation or batch inference
+using var loaded = NeuromorphicModelPersistence.LoadBinary("my_model.103k");
+Span<float> output = stackalloc float[1];
+loaded.Predict(normalizedInput, output);
 ```
 
 ---
@@ -168,6 +206,12 @@ Because `103KNN.Neuromorphic` compiles to **~87 KB** with **zero external depend
 
 ### Share Your Use Case or Feedback
 Have an idea, benchmark, or real-world application using `103KNN.Neuromorphic`? Open an issue or discussion in the [GitHub Repository](https://github.com/sharkcode1001/103KNN/issues) — community feedback and new use-case proposals are very welcome!
+
+---
+
+## Development Note
+
+AI coding assistants were used to accelerate implementation and refactoring; the architecture design, experimental methodology, and verification through reproducible tests and benchmarks remain the responsibility of the author.
 
 ---
 

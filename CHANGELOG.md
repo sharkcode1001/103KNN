@@ -5,12 +5,29 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.1-alpha.4] - 2026-12-13
+## [1.0.1-alpha.4] - 2026-12-14
+
+### Added
+- **Compact CSR v2 binary persistence (`.103k`)**: Stores sparse layers with `RowOffsets` + `ushort` `ColIndices` (falling back to `int32` for `InputDim > 65535`), optional `int8` quantization, Adam optimizer state round-trip (`SaveBinaryCheckpoint`), and structural validation (remaining-byte bounds checks, monotonic offsets, strictly increasing in-range `ColIndices`, trailing-byte rejection; no cryptographic checksum).
+- **Batch inference API (`PredictBatch`)**: Pre-validated batch inference over `float[][]` with optional `maxDegreeOfParallelism` (`-1` multi-core, `1` sequential). `PredictBatch` does not mutate global `Last*` metrics.
+- **Reproducible benchmark & diagnostic CLI (`BenchmarkRunner`)**: Added `--pareto`, `--batch-size`, and `--temporal` (real Mackey-Glass $\tau=17$, NARMA-10, and Delayed XOR with Persistence/Mean/Static MLP baselines).
 
 ### Changed
 - **Per-neuron vectorized LIF integrator (`ForwardFast`)**: Reformulated hidden-layer temporal decay to evaluate `val * decay^(T - t_i)` once per presynaptic spike and accumulate `net`/`voltages` via `Vector<float>` SIMD (dense) or branchless CSR (sparse), replacing per-synapse `MathF.Exp` and `dt` branching. Hidden spike timestamps `times[j]` are now derived from end-of-window membrane excess (`timeWindow * threshold / max(v, threshold)`), which slightly alters STDP timing trajectories during training while preserving inference behavior.
-- **Compact CSR sparse storage & binary persistence (`.103k`)**: Sparse layers now allocate `RawWeights`, `AdamM`, `AdamV`, and `GradW` sized strictly to `ActiveConnectionCount`; added `SaveBinary`, `SaveBinaryCheckpoint`, and `LoadBinary` (with optional `int8` quantization).
 - **Zero-allocation inference API**: Added `Predict(ReadOnlySpan<float> input, Span<float> destination)` overloads.
+- **Centralized NuGet versioning**: Unified all 6 packages to `1.0.1-alpha.4` via `Directory.Build.props`.
+
+### Known Limitations (Experimental)
+- **Temporal benchmarks (`--temporal`) not yet closed**: NARMA-10 (`NRMSE > 1`) and Delayed XOR `d=14` (`~50%`) remain unsolved with current defaults/BPTT setup; Mackey-Glass 1-step (`Euler dt=1`) beats static MLP and Reservoir but does not beat Persistence (`9.15x` Persistence MSE); Reservoir temporal defaults/protocol require reconciliation.
+- **Long generalization test suite**: `HybridVsStrictGeneralizationTests` is excluded from the fast CI/local test filter due to execution time.
+
+---
+
+## [1.0.1-alpha.3] - 2026-12-13
+
+### Fixed
+- **API hygiene & validation**: `stdpRate` default set to `0f` in feedforward `TrainStep`, added `NeuromorphicLossType` (`Mse`, `BinaryCrossEntropy`), protected `GetLayerActivations` against invalid/non-finite inputs and concurrent reads, unified `config: null` defaults with `new CognitiveConfig()`, and hardened JSON persistence (`InvalidDataException` on empty/missing connections).
+- **Reservoir & Recurrent baseline fixes**: Fixed `NaN` in `TrainRidge` with default `lambda` and enabled recurrent hidden state memory (`ResetState` and `RecurrenceType` wiring).
 
 ---
 

@@ -17,15 +17,15 @@ using _103KNN.Neuromorphic.Tasks;
 [SimpleJob]
 public class NeuromorphicBenchmarks
 {
-    private NeuromorphicFeedforwardNetwork _feedforwardNet;
-    private NeuromorphicRecurrentNetwork _recurrentNet;
-    private NeuromorphicConv1DNetwork _conv1DNet;
-    private NeuromorphicConv2DNetwork _conv2DNet;
-    private NeuromorphicReservoirNetwork _reservoirNet;
+    private NeuromorphicFeedforwardNetwork _feedforwardNet = null!;
+    private NeuromorphicRecurrentNetwork _recurrentNet = null!;
+    private NeuromorphicConv1DNetwork _conv1DNet = null!;
+    private NeuromorphicConv2DNetwork _conv2DNet = null!;
+    private NeuromorphicReservoirNetwork _reservoirNet = null!;
     
-    private float[] _input8;
-    private float[] _input16;
-    private float[][] _sequenceInput;
+    private float[] _input8 = null!;
+    private float[] _input16 = null!;
+    private float[][] _sequenceInput = null!;
     
     [GlobalSetup]
     public void Setup()
@@ -171,8 +171,8 @@ public class NeuromorphicBenchmarks
 [SimpleJob(iterationCount: 3)]
 public class TrainingBenchmarks
 {
-    private float[][] _trainInputs;
-    private float[][] _trainTargets;
+    private float[][] _trainInputs = null!;
+    private float[][] _trainTargets = null!;
     
     [GlobalSetup]
     public void Setup()
@@ -237,6 +237,16 @@ public class Program
         if (args.Length > 0 && args[0].Equals("--pareto", StringComparison.OrdinalIgnoreCase))
         {
             BenchmarkRunnerApp.ParetoSuite.Run();
+            return;
+        }
+        if (args.Length > 0 && args[0].Equals("--temporal", StringComparison.OrdinalIgnoreCase))
+        {
+            BenchmarkRunnerApp.ParetoSuite.RunTemporal();
+            return;
+        }
+        if (args.Length > 0 && args[0].Equals("--batch-size", StringComparison.OrdinalIgnoreCase))
+        {
+            BenchmarkRunnerApp.ParetoSuite.RunBatchAndSize();
             return;
         }
 

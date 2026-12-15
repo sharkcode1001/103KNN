@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using _103KNN.Neuromorphic.Core;
 
 namespace _103KNN.Neuromorphic.Training;
@@ -53,6 +54,88 @@ public partial class NeuromorphicFeedforwardNetwork
             Interlocked.Exchange(ref _lastPropagatedEventCount, metrics.PropagatedEventCount);
             Interlocked.Exchange(ref _lastSynapticOpsCount, metrics.SynapticOpsCount);
             scratch.LayerActs[_layers.Count].AsSpan().CopyTo(destination);
+        }
+        finally
+        {
+            ExitReadLockSafe();
+        }
+    }
+
+    /// <summary>
+    /// Ejecuta inferencia sobre un lote de muestras con un único read-lock y paralelismo por lote cuando conviene.
+    /// </summary>
+    /// <remarks>No modifica las métricas globales <c>Last*</c>; para métricas por muestra use <see cref="Predict(ReadOnlySpan{float}, Span{float}, out NeuromorphicInferenceMetrics)"/>.</remarks>
+    public float[][] PredictBatch(float[][] inputs)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        int outDim = _layers[^1].OutputDim;
+        var results = new float[inputs.Length][];
+        for (int i = 0; i < inputs.Length; i++)
+            results[i] = new float[outDim];
+        PredictBatch(inputs, results, maxDegreeOfParallelism: -1);
+        return results;
+    }
+
+    /// <summary>
+    /// Ejecuta inferencia sobre un lote de muestras escribiendo los resultados en buffers prealocados sin asignaciones por muestra.
+    /// </summary>
+    /// <remarks>Valida todas las entradas y destinos antes de ejecutar; si falla la validación no escribe ningún destino. No modifica las métricas globales <c>Last*</c>.</remarks>
+    public void PredictBatch(float[][] inputs, float[][] destinations)
+        => PredictBatch(inputs, destinations, maxDegreeOfParallelism: -1);
+
+    /// <summary>
+    /// Ejecuta inferencia sobre un lote de muestras con control explícito de paralelismo (<paramref name="maxDegreeOfParallelism"/>: -1 usa todos los núcleos, 1 fuerza ejecución secuencial).
+    /// </summary>
+    /// <remarks>Valida todas las entradas y destinos antes de ejecutar; si falla la validación no escribe ningún destino. No modifica las métricas globales <c>Last*</c>.</remarks>
+    public void PredictBatch(float[][] inputs, float[][] destinations, int maxDegreeOfParallelism)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(destinations);
+        if (maxDegreeOfParallelism == 0 || maxDegreeOfParallelism < -1)
+            throw new ArgumentOutOfRangeException(nameof(maxDegreeOfParallelism), maxDegreeOfParallelism, "maxDegreeOfParallelism debe ser -1 o >= 1.");
+        if (destinations.Length != inputs.Length)
+            throw new ArgumentException($"destinations ({destinations.Length}) debe coincidir con inputs ({inputs.Length}).");
+        if (inputs.Length == 0) return;
+
+        int expectedIn = _layers[0].InputDim;
+        int expectedOut = _layers[^1].OutputDim;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            if (inputs[i] == null)
+                throw new ArgumentNullException(nameof(inputs), $"La muestra {i} es nula.");
+            if (destinations[i] == null)
+                throw new ArgumentNullException(nameof(destinations), $"El buffer destino {i} es nulo.");
+            if (inputs[i].Length != expectedIn)
+                throw new ArgumentException($"La muestra {i} tiene {inputs[i].Length} valores; se esperaban {expectedIn}.", nameof(inputs));
+            if (destinations[i].Length < expectedOut)
+                throw new ArgumentException($"El buffer destino {i} debe tener longitud >= {expectedOut}.", nameof(destinations));
+            ValidateFiniteValues(inputs[i], nameof(inputs));
+        }
+
+        EnterReadLockSafe();
+        try
+        {
+            int outLen = expectedOut;
+            if (maxDegreeOfParallelism != 1 && inputs.Length >= 16 && Environment.ProcessorCount > 1)
+            {
+                var options = new ParallelOptions { MaxDegreeOfParallelism = maxDegreeOfParallelism };
+                Parallel.For(0, inputs.Length, options, i =>
+                {
+                    var scratch = _scratchLocal.Value!;
+                    _ = ForwardFast(inputs[i], scratch, out _);
+                    scratch.LayerActs[_layers.Count].AsSpan(0, outLen).CopyTo(destinations[i]);
+                });
+            }
+            else
+            {
+                var scratch = _scratchLocal.Value!;
+                for (int i = 0; i < inputs.Length; i++)
+                {
+                    _ = ForwardFast(inputs[i], scratch, out _);
+                    scratch.LayerActs[_layers.Count].AsSpan(0, outLen).CopyTo(destinations[i]);
+                }
+            }
         }
         finally
         {
