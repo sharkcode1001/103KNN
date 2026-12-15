@@ -1424,4 +1424,118 @@ public class Alpha3CorrectnessFixesTests
             for (int k = 0; k < 2; k++)
                 Assert.Equal(destSeq[i][k], destPar[i][k], 6);
     }
+
+    [Fact]
+    public void ForwardFast_And_FrozenNetwork_AreZeroAlloc_And_Match()
+    {
+        var mapsDense = new List<NeuromorphicLayerMap> { new(64, 48), new(48, 4) };
+        var sparseConns = new List<(int, int)>();
+        var rng = new Random(103);
+        for (int dst = 0; dst < 48; dst++)
+            for (int src = 0; src < 64; src++)
+                if (rng.NextDouble() < 0.30) sparseConns.Add((src, dst));
+        var mapsSparse = new List<NeuromorphicLayerMap> { new(64, 48, sparseConns), new(48, 4) };
+
+        using var netHybrid = new NeuromorphicFeedforwardNetwork(mapsDense, new CognitiveConfig { ExecutionMode = NeuromorphicExecutionMode.Hybrid }, seed: 103);
+        using var netStrict = new NeuromorphicFeedforwardNetwork(mapsSparse, new CognitiveConfig { ExecutionMode = NeuromorphicExecutionMode.StrictSpiking }, seed: 103);
+
+        var x = new float[64];
+        for (int i = 0; i < x.Length; i++) x[i] = 0.1f + 0.8f * ((i % 7) / 6f); // >32 active spikes
+        var destNet = new float[4];
+        var destFrozen = new float[4];
+
+        using var frozenHybrid = netHybrid.Freeze();
+        using var frozenStrict = netStrict.Freeze();
+
+        // Warmup
+        for (int w = 0; w < 10; w++)
+        {
+            netHybrid.Predict(x, destNet);
+            frozenHybrid.Predict(x, destFrozen);
+            netStrict.Predict(x, destNet);
+            frozenStrict.Predict(x, destFrozen);
+        }
+
+        long a0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 50; i++)
+            netHybrid.Predict(x, destNet);
+        long a1 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, a1 - a0);
+
+        long f0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 50; i++)
+            frozenHybrid.Predict(x, destFrozen);
+        long f1 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, f1 - f0);
+
+        netHybrid.Predict(x, destNet);
+        frozenHybrid.Predict(x, destFrozen);
+        for (int k = 0; k < 4; k++)
+            Assert.Equal(destNet[k], destFrozen[k], 5);
+
+        netStrict.Predict(x, destNet);
+        frozenStrict.Predict(x, destFrozen);
+        for (int k = 0; k < 4; k++)
+            Assert.Equal(destNet[k], destFrozen[k], 5);
+    }
+
+    [Fact]
+    public void Membrane_TrainForward_Matches_InferenceForward_And_ReducesLoss()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(4, 6), new(6, 1) };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, new CognitiveConfig { ExecutionMode = NeuromorphicExecutionMode.Hybrid }, seed: 21);
+        var x = new[] { 0.8f, 0.2f, 0.6f, 0.4f };
+        var y = new[] { 0.9f };
+
+        float predBefore = net.Predict(x)[0];
+        float lossBefore = (predBefore - y[0]) * (predBefore - y[0]);
+
+        // TrainStep uses ForwardFast internally; returned MSE must match Predict^2 before update
+        float reportedLoss = net.TrainStep(new[] { x }, new[] { y }, learningRate: 0.01f, stdpRate: 0f);
+        Assert.Equal(lossBefore, reportedLoss, 5);
+
+        // Surrogate gradient step must reduce loss on the same sample
+        float predAfter = net.Predict(x)[0];
+        float lossAfter = (predAfter - y[0]) * (predAfter - y[0]);
+        Assert.True(lossAfter < lossBefore, $"Expected loss to decrease: {lossBefore} -> {lossAfter}");
+    }
+
+    [Fact]
+    public void FrozenNetwork_IsIsolatedFromMutations_And_ConcurrentZeroAlloc()
+    {
+        var maps = new List<NeuromorphicLayerMap> { new(48, 32), new(32, 4) };
+        using var net = new NeuromorphicFeedforwardNetwork(maps, seed: 77);
+        var x = new float[48];
+        for (int i = 0; i < x.Length; i++) x[i] = 0.2f + 0.7f * ((i % 5) / 4f);
+
+        using var frozen = net.Freeze();
+        float[] baseline = frozen.Predict(x);
+
+        // Train original network heavily: frozen snapshot must remain unchanged
+        var target = new[] { 0.1f, 0.9f, 0.1f, 0.9f };
+        for (int s = 0; s < 10; s++)
+            net.TrainStep(new[] { x }, new[] { target }, learningRate: 0.05f, stdpRate: 0f);
+
+        float[] afterMut = frozen.Predict(x);
+        for (int k = 0; k < 4; k++)
+            Assert.Equal(baseline[k], afterMut[k], 6);
+
+        // Concurrent Predict across 4 threads with separate destinations and 0 B/infer after warmup
+        var tasks = new Task[4];
+        for (int t = 0; t < 4; t++)
+        {
+            tasks[t] = Task.Run(() =>
+            {
+                var dest = new float[4];
+                for (int w = 0; w < 10; w++) frozen.Predict(x, dest);
+                long a0 = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 50; i++) frozen.Predict(x, dest);
+                long a1 = GC.GetAllocatedBytesForCurrentThread();
+                Assert.Equal(0, a1 - a0);
+                for (int k = 0; k < 4; k++)
+                    Assert.Equal(baseline[k], dest[k], 6);
+            });
+        }
+        Task.WaitAll(tasks);
+    }
 }

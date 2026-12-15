@@ -128,10 +128,11 @@ public class BaselineBehaviorTests(ITestOutputHelper output)
         float finalPred = net.Predict([1f, 0f])[0];
 
         output.WriteLine($"REF: initPred={initPred:R} initSpikes={initSpikes} mse50={mse50:R} trainSpikes={trainSpikes} finalPred={finalPred:R}");
-        Assert.Equal(0.4690226f, initPred, precision: 6);
+        // Single-accumulator membrane semantics (voltages drive both firing and propagated amplitude)
+        Assert.Equal(0.47370818f, initPred, precision: 6);
         Assert.Equal(3L, initSpikes);
-        Assert.Equal(0.14599867f, mse50, precision: 6);
+        Assert.Equal(0.15013291f, mse50, precision: 6);
         Assert.Equal(3L, trainSpikes);
-        Assert.Equal(0.69327486f, finalPred, precision: 6);
+        Assert.Equal(0.6858799f, finalPred, precision: 6);
     }
 }

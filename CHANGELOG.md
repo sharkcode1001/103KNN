@@ -5,6 +5,20 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-alpha.5] - 2026-12-15
+
+### Added
+- **`FrozenNeuromorphicNetwork` (`net.Freeze()`)**: Immutable, inference-only compiled snapshot that clones only forward inference weights/CSR arrays and biases, removing training buffers (`AdamM/V`, `GradW`, `Maps`, `Neurons`, dense `ConnectedTargets`), read-locks, and per-call `Interlocked` global counters. Reduces retained heap array footprint by **6.0×–9.4×** (`940.9 KiB` vs `8,823.3 KiB` on Large dense; `214.9 KiB` vs `1,311.0 KiB` on Large 10%) with **0 B/inference** in both single-thread and concurrent execution.
+
+### Changed
+- **Single-accumulator `membrane` integrator (`ForwardFast`) & `nosort` + `fused` encoding**:
+  - Removed redundant per-layer `SortSpikesInline` (`Array.Sort`) from `ForwardFast`, eliminating `64–192 B/inference` allocations (now **0 B/inference** across all tested configurations, including `>32` spikes per layer).
+  - Fused `GlobalScale` input encoding into a single pass.
+  - Replaced the dual `net` + `voltages` hidden-layer projections with a single temporally decayed `membrane` (`voltages`) accumulator driving both firing and propagated amplitude in both `TrainStep` and `Predict`.
+  - **Semantic / migration note**: Because hidden-layer propagated amplitudes now include `MembraneDecay` directly, models trained and saved as `.103k` / `.json` in `alpha.4` or earlier may produce slightly different outputs (`initPred` `0.469023` → `0.473708` on the reference XOR check) and should be retrained or re-calibrated for `alpha.5`.
+
+---
+
 ## [1.0.1-alpha.4] - 2026-12-14
 
 ### Added

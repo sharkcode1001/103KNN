@@ -256,36 +256,6 @@ public partial class NeuromorphicFeedforwardNetwork
         return MathF.Exp(dt * logDecay);
     }
 
-    private sealed class SpikeTimestampComparer : IComparer<Spike>
-    {
-        public static readonly SpikeTimestampComparer Instance = new();
-        public int Compare(Spike x, Spike y) => x.Timestamp.CompareTo(y.Timestamp);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SortSpikesInline(Spike[] arr, int count)
-    {
-        if (count <= 32)
-        {
-            for (int i = 1; i < count; i++)
-            {
-                Spike key = arr[i];
-                float keyT = key.Timestamp;
-                int j = i - 1;
-                while (j >= 0 && arr[j].Timestamp > keyT)
-                {
-                    arr[j + 1] = arr[j];
-                    j--;
-                }
-                arr[j + 1] = key;
-            }
-        }
-        else
-        {
-            Array.Sort(arr, 0, count, SpikeTimestampComparer.Instance);
-        }
-    }
-
     /// <summary>
     /// Camino rápido de propagación hacia adelante sobre arreglos planos 1D en <see cref="ThreadScratch"/>.
     /// </summary>
@@ -306,35 +276,53 @@ public partial class NeuromorphicFeedforwardNetwork
         Spike[] spikeBuf0 = scratch.SpikeBuffers[0];
 
         bool useGlobalScale = _config.EncodingMode == TimeToFirstSpikeMode.GlobalScale;
-        float maxVal = useGlobalScale ? _config.GlobalEncodingScale : 0.00001f;
-        for (int i = 0; i < input.Length; i++)
+        int currentSpikeCount = 0;
+        float timeWindow = _config.TimeWindow;
+
+        if (useGlobalScale)
         {
-            float v = input[i];
-            inputBuf[i] = v;
-            if (!useGlobalScale)
+            float invMaxVal = 1.0f / MathF.Max(_config.GlobalEncodingScale, 1e-6f);
+            for (int i = 0; i < input.Length; i++)
             {
+                float val = input[i];
+                inputBuf[i] = val;
+                if (val == 0f)
+                {
+                    inputTimes[i] = float.PositiveInfinity;
+                    continue;
+                }
+                float normalized = Math.Clamp(MathF.Abs(val) * invMaxVal, 0f, 1f);
+                float t = timeWindow * (1.0f - normalized);
+                inputTimes[i] = t;
+                spikeBuf0[currentSpikeCount++] = new Spike(i, t, normalized, val >= 0 ? 1 : -1);
+            }
+        }
+        else
+        {
+            float maxVal = 0.00001f;
+            for (int i = 0; i < input.Length; i++)
+            {
+                float v = input[i];
+                inputBuf[i] = v;
                 float abs = MathF.Abs(v);
                 if (abs > maxVal) maxVal = abs;
             }
-        }
-
-        int currentSpikeCount = 0;
-        float timeWindow = _config.TimeWindow;
-        for (int i = 0; i < input.Length; i++)
-        {
-            float val = inputBuf[i];
-            if (val == 0f)
+            float invMaxVal = 1.0f / maxVal;
+            for (int i = 0; i < input.Length; i++)
             {
-                inputTimes[i] = float.PositiveInfinity;
-                continue;
+                float val = inputBuf[i];
+                if (val == 0f)
+                {
+                    inputTimes[i] = float.PositiveInfinity;
+                    continue;
+                }
+                float normalized = Math.Clamp(MathF.Abs(val) * invMaxVal, 0f, 1f);
+                float t = timeWindow * (1.0f - normalized);
+                inputTimes[i] = t;
+                spikeBuf0[currentSpikeCount++] = new Spike(i, t, normalized, val >= 0 ? 1 : -1);
             }
-            float normalized = Math.Clamp(MathF.Abs(val) / maxVal, 0f, 1f);
-            float t = timeWindow * (1.0f - normalized);
-            inputTimes[i] = t;
-            spikeBuf0[currentSpikeCount++] = new Spike(i, t, normalized, val >= 0 ? 1 : -1);
         }
 
-        if (currentSpikeCount > 1) SortSpikesInline(spikeBuf0, currentSpikeCount);
         long totalSpikes = currentSpikeCount;
         long lifFiredCount = 0;
         long propagatedEventCount = currentSpikeCount;
@@ -372,9 +360,13 @@ public partial class NeuromorphicFeedforwardNetwork
             int vecLen = Vector<float>.Count;
             bool useSimdDense = wTArr != null && Vector.IsHardwareAccelerated && outDim >= vecLen;
 
-            Array.Clear(net);
-            Array.Clear(voltages);
-            Array.Clear(fired);
+            if (isOutputLayer)
+                Array.Clear(net);
+            else
+            {
+                Array.Clear(voltages);
+                Array.Clear(fired);
+            }
             for (int j = 0; j < outDim; j++)
             {
                 thresholds[j] = baseThresh;
@@ -405,6 +397,7 @@ public partial class NeuromorphicFeedforwardNetwork
             }
             else if (useSimdDense)
             {
+                // Single-accumulator membrane projection (decay evaluated once per presynaptic spike)
                 for (int s = 0; s < currentSpikeCount; s++)
                 {
                     var sp = currentSpikes[s];
@@ -415,22 +408,16 @@ public partial class NeuromorphicFeedforwardNetwork
                     float decayedVal = val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
                     synapticOpsCount += outDim;
                     int rowT = pre * outDim;
-                    var vVal = new Vector<float>(val);
                     var vDec = new Vector<float>(decayedVal);
 
                     int j = 0;
                     for (; j <= outDim - vecLen; j += vecLen)
                     {
                         var vW = new Vector<float>(wTArr!, rowT + j);
-                        (new Vector<float>(net, j) + vW * vVal).CopyTo(net, j);
                         (new Vector<float>(voltages, j) + vW * vDec).CopyTo(voltages, j);
                     }
                     for (; j < outDim; j++)
-                    {
-                        float w = wTArr![rowT + j];
-                        net[j] += w * val;
-                        voltages[j] += w * decayedVal;
-                    }
+                        voltages[j] += wTArr![rowT + j] * decayedVal;
                 }
             }
             else if (wTArr != null)
@@ -442,18 +429,19 @@ public partial class NeuromorphicFeedforwardNetwork
                     if ((uint)pre >= (uint)inDim) continue;
 
                     float val = currentValues[pre];
-                    float decayedVal = isOutputLayer
-                        ? 0f
-                        : val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
                     synapticOpsCount += outDim;
                     int rowT = pre * outDim;
 
-                    for (int j = 0; j < outDim; j++)
+                    if (isOutputLayer)
                     {
-                        float w = wTArr[rowT + j];
-                        net[j] += w * val;
-                        if (!isOutputLayer)
-                            voltages[j] += w * decayedVal;
+                        for (int j = 0; j < outDim; j++)
+                            net[j] += wTArr[rowT + j] * val;
+                    }
+                    else
+                    {
+                        float decayedVal = val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
+                        for (int j = 0; j < outDim; j++)
+                            voltages[j] += wTArr[rowT + j] * decayedVal;
                     }
                 }
             }
@@ -470,9 +458,6 @@ public partial class NeuromorphicFeedforwardNetwork
                     if ((uint)pre >= (uint)inDim) continue;
 
                     float val = currentValues[pre];
-                    float decayedVal = isOutputLayer
-                        ? 0f
-                        : val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
                     int fStart = fOffsets[pre];
                     int fEnd = fOffsets[pre + 1];
                     synapticOpsCount += (fEnd - fStart);
@@ -484,13 +469,9 @@ public partial class NeuromorphicFeedforwardNetwork
                     }
                     else
                     {
+                        float decayedVal = val * ComputeTimeDecay(timeWindow - sp.Timestamp, decay, logDecay, decayLut, lutInvStep, timeWindow);
                         for (int k = fStart; k < fEnd; k++)
-                        {
-                            int j = fTargets[k];
-                            float w = fWeights[k];
-                            net[j] += w * val;
-                            voltages[j] += w * decayedVal;
-                        }
+                            voltages[fTargets[k]] += fWeights[k] * decayedVal;
                     }
                 }
             }
@@ -498,19 +479,22 @@ public partial class NeuromorphicFeedforwardNetwork
             Spike[] nextSpikes = scratch.SpikeBuffers[l + 1];
             int nextSpikeCount = 0;
 
-            for (int j = 0; j < outDim; j++)
+            if (isOutputLayer)
             {
-                float z = net[j] + layer.Biases[j];
-                net[j] = z;
-
-                if (isOutputLayer)
+                for (int j = 0; j < outDim; j++)
                 {
+                    float z = net[j] + layer.Biases[j];
+                    net[j] = z;
                     float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(z, -20f, 20f)));
                     act[j] = 1.2f * sig - 0.1f;
                 }
-                else
+            }
+            else
+            {
+                for (int j = 0; j < outDim; j++)
                 {
                     float v = voltages[j] + layer.Biases[j];
+                    net[j] = v;
                     if (v >= thresholds[j])
                     {
                         fired[j] = true;
@@ -521,7 +505,7 @@ public partial class NeuromorphicFeedforwardNetwork
 
                     if (strictSpiking)
                     {
-                        float a = fired[j] ? (z > 0f ? z : 0.1f * z) : 0.0f;
+                        float a = fired[j] ? (v > 0f ? v : 0.1f * v) : 0.0f;
                         act[j] = a;
 
                         if (fired[j] && MathF.Abs(a) > 1e-4f)
@@ -532,8 +516,8 @@ public partial class NeuromorphicFeedforwardNetwork
                     else
                     {
                         float a = fired[j]
-                            ? (z > 0f ? z : 0.1f * z)
-                            : (z > 0f ? 0.25f * z : 0.05f * z);
+                            ? (v > 0f ? v : 0.1f * v)
+                            : (v > 0f ? 0.25f * v : 0.05f * v);
                         act[j] = a;
 
                         if (MathF.Abs(a) > 1e-4f)
@@ -544,9 +528,6 @@ public partial class NeuromorphicFeedforwardNetwork
                     }
                 }
             }
-
-            if (!isOutputLayer && nextSpikeCount > 1)
-                SortSpikesInline(nextSpikes, nextSpikeCount);
 
             if (!isOutputLayer)
                 propagatedEventCount += nextSpikeCount;
@@ -598,5 +579,44 @@ public partial class NeuromorphicFeedforwardNetwork
 
         var layer = _layers[layerIndex];
         return (layer.Weights, layer.Biases, layer.ConnectedTargets, layer.InputDim, layer.OutputDim);
+    }
+
+    /// <summary>
+    /// Compila una instantánea inmutable de solo inferencia sin buffers de entrenamiento, locks ni métricas globales.
+    /// </summary>
+    public FrozenNeuromorphicNetwork Freeze()
+    {
+        ThrowIfDisposed();
+        EnterReadLockSafe();
+        try
+        {
+            var frozenLayers = new FrozenNeuromorphicNetwork.FrozenLayer[_layers.Count];
+            for (int l = 0; l < _layers.Count; l++)
+            {
+                var src = _layers[l];
+                frozenLayers[l] = new FrozenNeuromorphicNetwork.FrozenLayer(
+                    src.InputDim,
+                    src.OutputDim,
+                    src.IsFullyConnected,
+                    src.IsFullyConnected ? src.WeightsT : null,
+                    src.IsFullyConnected ? null : src.ForwardOffsets,
+                    src.IsFullyConnected ? null : src.ForwardTargets,
+                    src.IsFullyConnected ? null : src.ForwardWeights,
+                    src.Biases);
+            }
+            return new FrozenNeuromorphicNetwork(
+                frozenLayers,
+                _config,
+                _decayLut,
+                _lutInvStep,
+                MinIn,
+                MaxIn,
+                MinOut,
+                MaxOut);
+        }
+        finally
+        {
+            ExitReadLockSafe();
+        }
     }
 }

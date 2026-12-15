@@ -11,9 +11,9 @@
 
 ---
 
-> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.4`)**
+> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.5`)**
 >
-> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.4`).**
+> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.5`).**
 > They implement novel neuromorphic architectures under active development.
 >
 > - **API Stability**: Breaking changes may occur in minor versions (`1.0.x` → `1.1.x`)
@@ -46,35 +46,47 @@
 
 ---
 
-## Measured Benchmarks (`1.0.1-alpha.4`)
+## Measured Benchmarks (`1.0.1-alpha.5`)
 
 Reproducible C# benchmarks in `benchmarks/BenchmarkRunner` (`dotnet run -c Release --project benchmarks/BenchmarkRunner -- --pareto` and `--batch-size`), run on **Windows x64 (.NET 10.0, 8 logical CPU cores)**.
 
-### 1. Large Crossover (`784-256-128-10`, Single-Thread Interleaved A/B/A/B)
+### 1. Large Crossover (`784-256-128-10`, Single-Thread Interleaved A/B/A/B, `0 B/infer` across all rows)
 
-Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation-tuned LR over `[0.002, 0.005, 0.01]`, `C#` pure SIMD/CSR MLP baselines):
+Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation-tuned LR over `[0.002, 0.005, 0.01]`, `C#` pure SIMD/CSR MLP baselines; `Frozen` calls `FrozenNeuromorphicNetwork.Predict` without locks or training buffers):
 
-| Input Sparsity | Architecture | Test MSE (mean ± std) | Eff. SynOps | Model KB | B=1 Med (µs) | B=1 p95 (µs) |
-|---|---|---:|---:|---:|---:|---:|
-| **0% (Dense)** | C# SIMD MLP (100%) | 0.00061 ± 0.00001 | 235,146 | 918.5 | **81.60** | 121.70 |
-| **0% (Dense)** | C# CSR MLP (10%) | 0.00056 ± 0.00001 | 24,234 | 189.3 | **51.50** | 68.70 |
-| **0% (Dense)** | 103KNN Hybrid (100%) | 0.00056 ± 0.00001 | 234,749 | 918.6 | 219.20 | 390.80 |
-| **0% (Dense)** | 103KNN Hybrid (10%) | 0.00053 ± 0.00002 | 23,838 | **142.9** | 144.90 | 248.10 |
-| **50% Sparse** | C# SIMD MLP (100%) | 0.00275 ± 0.00010 | 235,146 | 918.5 | 77.50 | 103.60 |
-| **50% Sparse** | C# CSR MLP (10%) | 0.00278 ± 0.00001 | 24,234 | 189.3 | **48.70** | 59.40 |
-| **50% Sparse** | 103KNN Hybrid (10%) | 0.00277 ± 0.00007 | 13,635 | **142.9** | 85.00 | 112.30 |
-| **50% Sparse** | 103KNN Strict (30%) | 0.00280 ± 0.00007 | 33,084 | 416.2 | 113.70 | 144.90 |
-| **80% Sparse** | C# SIMD MLP (100%) | 0.00747 ± 0.00023 | 235,146 | 918.5 | 82.30 | 120.50 |
-| **80% Sparse** | C# CSR MLP (30%) | 0.00756 ± 0.00002 | 70,874 | 553.7 | 146.30 | 210.40 |
-| **80% Sparse** | C# CSR MLP (10%) | 0.00766 ± 0.00004 | 24,234 | 189.3 | **51.90** | **62.80** |
-| **80% Sparse** | 103KNN Hybrid (100%) | 0.00806 ± 0.00013 | 74,306 | 918.6 | 73.70 | 103.40 |
-| **80% Sparse** | 103KNN Strict (30%) | 0.00807 ± 0.00010 | 16,166 | 416.2 | **65.40** | 100.80 |
-| **80% Sparse** | 103KNN Hybrid (10%) | 0.00793 ± 0.00007 | **7,541** | **142.9** | 54.50 | 69.70 |
+| Input Sparsity | Architecture | Test MSE (mean ± std) | Eff. SynOps | LIF Fired | Model KB | B=1 Med (µs) | B=1 p95 (µs) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **0% (Dense)** | C# SIMD MLP (100%) | 0.00061 ± 0.00001 | 235,146 | - | 918.5 | 82.40 | 159.70 |
+| **0% (Dense)** | C# CSR MLP (10%) | 0.00056 ± 0.00001 | 24,234 | - | 189.3 | 51.30 | 67.40 |
+| **0% (Dense)** | 103KNN Hybrid (100%) | 0.00054 ± 0.00003 | 234,740 | 37 | 918.6 | 107.60 | 153.50 |
+| **0% (Dense)** | 103KNN Frozen Hybrid (10%) | 0.00054 ± 0.00002 | 23,839 | 142 | **142.9** | **45.00** | **62.90** |
+| **50% Sparse** | C# SIMD MLP (100%) | 0.00275 ± 0.00010 | 235,146 | - | 918.5 | 82.60 | 149.40 |
+| **50% Sparse** | C# CSR MLP (10%) | 0.00278 ± 0.00001 | 24,234 | - | 189.3 | 51.60 | 78.40 |
+| **50% Sparse** | 103KNN Hybrid (100%) | 0.00274 ± 0.00006 | 134,281 | 58 | 918.6 | 70.70 | 112.30 |
+| **50% Sparse** | 103KNN Frozen Hybrid (100%) | 0.00274 ± 0.00006 | 134,281 | 58 | 918.6 | 56.20 | 92.80 |
+| **50% Sparse** | 103KNN Frozen Hybrid (10%) | 0.00286 ± 0.00002 | 13,635 | 169 | **142.9** | **33.00** | **42.50** |
+| **80% Sparse** | C# SIMD MLP (100%) | 0.00747 ± 0.00023 | 235,146 | - | 918.5 | 83.20 | 134.90 |
+| **80% Sparse** | C# CSR MLP (30%) | 0.00756 ± 0.00002 | 70,874 | - | 553.7 | 143.30 | 188.40 |
+| **80% Sparse** | C# CSR MLP (10%) | 0.00766 ± 0.00004 | 24,234 | - | 189.3 | 51.00 | 61.30 |
+| **80% Sparse** | 103KNN Hybrid (10%) | 0.00798 ± 0.00001 | **7,542** | 128 | **142.9** | 29.50 | 41.80 |
+| **80% Sparse** | 103KNN Frozen Strict (30%) | 0.00802 ± 0.00010 | 16,276 | 144 | 416.2 | 32.00 | 43.90 |
+| **80% Sparse** | 103KNN Frozen Hybrid (10%) | 0.00798 ± 0.00001 | **7,542** | 128 | **142.9** | **22.30** | **28.30** |
+| **95% Sparse** | C# SIMD MLP (100%) | 0.03521 ± 0.00012 | 235,146 | - | 918.5 | 102.30 | 222.80 |
+| **95% Sparse** | C# CSR MLP (10%) | 0.03885 ± 0.00047 | 24,234 | - | 189.3 | 61.10 | 105.70 |
+| **95% Sparse** | 103KNN Frozen Strict (30%) | 0.03779 ± 0.00143 | 6,883 | 156 | 416.2 | 18.90 | 33.20 |
+| **95% Sparse** | 103KNN Frozen Hybrid (10%) | 0.04306 ± 0.00066 | **4,500** | 65 | **142.9** | **16.50** | **27.50** |
 
-- **Where 103KNN wins:** At **80% sparse inputs**, `103KNN Hybrid (100%)` (`73.70 µs`) and `103KNN Strict (30%)` (`65.40 µs`) beat `C# SIMD MLP (100%)` (`82.30 µs`) and `C# CSR MLP (30%)` (`146.30 µs`) while executing **3.2×–14.5× fewer effective SynOps**.
-- **Where C# MLP wins:** On **dense (`0%`) or `50%` sparse inputs** and on small networks (`8-32-16-1`), `C# SIMD/CSR MLP` remains faster in single-thread latency; at `10%` density `C# CSR MLP (10%)` edges `103KNN Hybrid (10%)` (`51.90 µs` vs `54.50 µs`), while `103KNN` uses `3.2×` fewer SynOps and smaller `.103k` v2 storage (`ushort` indices).
+- **Synthetic task scope:** On this synthetic `784-256-128-10` benchmark, single-accumulator `membrane` + `nosort` + `fused` achieves `0 B/infer` across all configurations and beats `C# SIMD MLP` from **50% input sparsity upward** even with locked `Predict`, while `FrozenNeuromorphicNetwork` (`Freeze()`) beats `C# CSR MLP (10%)` at **0%, 50%, 80%, and 95% sparsity** (e.g., **2.3× faster** at 80% and **3.7× faster** at 95%, with `3.2×–5.4×` fewer effective SynOps). On Small (`8-32-16-1` Concrete), `C# CSR MLP (10%)` remains faster (`0.60 µs` vs `1.30 µs` Frozen Hybrid 10% / `0.90 µs` Frozen Strict 30%).
 
-### 2. Compact CSR v2 Binary Format (`.103k`, `784-256-128-10` @ 10% density)
+### 2. Retained Heap Footprint (`Large 784-256-128-10`, measured reachable arrays after 1 `Predict`)
+
+| Config | Trainable Net | Frozen Net (`Freeze()`) | Reduction | `.103k` v2 Float32 |
+|---|---:|---:|---:|---:|
+| Hybrid (100%) | 8,823.3 KiB (1,256 arrays) | **940.9 KiB** (19 arrays) | **9.4×** | 918.6 KiB |
+| Strict (30%) | 3,487.9 KiB (1,271 arrays) | **579.3 KiB** (25 arrays) | **6.0×** | 416.2 KiB |
+| Hybrid (10%) | 1,311.0 KiB (1,271 arrays) | **214.9 KiB** (25 arrays) | **6.1×** | 142.9 KiB |
+
+### 3. Compact CSR v2 Binary Format (`.103k`, `784-256-128-10` @ 10% density)
 
 `ActiveConns = 23,840`, `Biases = 394` (backward-compatible with `.103k` v1 reader):
 
@@ -85,7 +97,7 @@ Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation
 | `.103k` v2 (CSR `ushort` ColIdx, `int8`) | **74,795** | **73.04** |
 | CSR MLP raw payload (`ushort` ColIdx, `float32`, no header) | 146,204 | 142.78 |
 
-### 3. `PredictBatch` Scaling (`Large 784-256-128-10`, 80% Sparse Input, µs/sample)
+### 4. `PredictBatch` Scaling (`Large 784-256-128-10`, 80% Sparse Input, µs/sample)
 
 | Batch | 103KNN Strict30 Seq (1T) | 103KNN Strict30 Batch (8T) | 103KNN Hybrid Batch (8T) | SIMD MLP (1T) | CSR MLP 30% (1T) |
 |---:|---:|---:|---:|---:|---:|
@@ -102,7 +114,7 @@ Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation
 
 ## Solution Structure
 
-- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.4`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
+- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.5`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
   - `103KNN.Neuromorphic.Core/` — Core pure-C# neuromorphic engine (`NeuromorphicFeedforwardNetwork`, `NeuromorphicTrainableNetwork`, `NeuromorphicModelPersistence`, `CognitiveLifNeuron`, `TimeToFirstSpikeEncoder`, `StdpSynapticTrainer`, plus cognitive `Reasoning/`, `Associative/`, and `Text/` modules).
   - `103KNN.Neuromorphic.Recurrent/` — Recurrent SNN (`NeuromorphicRecurrentNetwork`, `NeuromorphicRecurrentBPTT`, experimental: readout + finite-difference recurrent training).
   - `103KNN.Neuromorphic.Convolutional/` — Sparse 1D & 2D Convolutional SNN (`NeuromorphicConv1DNetwork`, `NeuromorphicConv2DNetwork`).

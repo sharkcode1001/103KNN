@@ -361,6 +361,11 @@ internal static class ParetoSuite
 
         var largeHigh = GenerateSparseDataset(320, 784, 10, inputSparsity: 0.80f, seed: 99);
         RunScenario("Large Crossover — 80% Sparse Input (784-256-128-10)", new[] { 784, 256, 128, 10 }, largeHigh, epochs: 10);
+
+        var largeUltra = GenerateSparseDataset(320, 784, 10, inputSparsity: 0.95f, seed: 99);
+        RunScenario("Large Crossover — 95% Sparse Input (784-256-128-10)", new[] { 784, 256, 128, 10 }, largeUltra, epochs: 10);
+
+        PrintRetainedRamComparison();
     }
 
     private sealed record SplitData(float[][] TrainX, float[][] TrainY, float[][] ValX, float[][] ValY, float[][] TestX, float[][] TestY);
@@ -376,6 +381,9 @@ internal static class ParetoSuite
             Train103("103KNN Hybrid (30%)", sizes, 0.30f, NeuromorphicExecutionMode.Hybrid, data, epochs),
             Train103("103KNN Hybrid (10%)", sizes, 0.10f, NeuromorphicExecutionMode.Hybrid, data, epochs),
             Train103("103KNN Strict (30%)", sizes, 0.30f, NeuromorphicExecutionMode.StrictSpiking, data, epochs),
+            Train103("103KNN Frozen Hybrid (100%)", sizes, 1.0f, NeuromorphicExecutionMode.Hybrid, data, epochs, useFrozen: true),
+            Train103("103KNN Frozen Hybrid (10%)", sizes, 0.10f, NeuromorphicExecutionMode.Hybrid, data, epochs, useFrozen: true),
+            Train103("103KNN Frozen Strict (30%)", sizes, 0.30f, NeuromorphicExecutionMode.StrictSpiking, data, epochs, useFrozen: true),
         };
 
         // Interleaved A/B/A/B timing across all architectures on single thread
@@ -461,7 +469,7 @@ internal static class ParetoSuite
         return entry;
     }
 
-    private static ArchEntry Train103(string name, int[] sizes, float density, NeuromorphicExecutionMode mode, SplitData data, int epochs)
+    private static ArchEntry Train103(string name, int[] sizes, float density, NeuromorphicExecutionMode mode, SplitData data, int epochs, bool useFrozen = false)
     {
         var cfg = new CognitiveConfig
         {
@@ -513,8 +521,108 @@ internal static class ParetoSuite
             lastNet = net;
         }
         var dest = new float[sizes[^1]];
-        entry.InferFn = x => { lastNet!.Predict(x, dest); return dest; };
+        if (useFrozen)
+        {
+            var frozen = lastNet!.Freeze();
+            lastNet.Dispose();
+            entry.InferFn = x => { frozen.Predict(x, dest); return dest; };
+        }
+        else
+        {
+            entry.InferFn = x => { lastNet!.Predict(x, dest); return dest; };
+        }
         return entry;
+    }
+
+    private static void PrintRetainedRamComparison()
+    {
+        Console.WriteLine("### Retained Heap Array Footprint (Large 784-256-128-10, after 1 Predict)");
+        Console.WriteLine("| Config | Trainable Net (KiB / Arrays) | Frozen Net (KiB / Arrays) | Reduction | `.103k` v2 Float32 (KiB) |");
+        Console.WriteLine("|---|---:|---:|---:|---:|");
+
+        int[] sizes = { 784, 256, 128, 10 };
+        var configs = new[]
+        {
+            ("Hybrid (100%)", 1.0f, NeuromorphicExecutionMode.Hybrid),
+            ("Strict (30%)", 0.30f, NeuromorphicExecutionMode.StrictSpiking),
+            ("Hybrid (10%)", 0.10f, NeuromorphicExecutionMode.Hybrid),
+        };
+        var dummyX = new float[784];
+        var dummyDest = new float[10];
+
+        foreach (var (label, density, mode) in configs)
+        {
+            using var net = new NeuromorphicFeedforwardNetwork(BuildMaps(sizes, density, 103), new CognitiveConfig { ExecutionMode = mode }, seed: 103);
+            net.Predict(dummyX, dummyDest);
+            var (trBytes, trArrays) = MeasureReachableArrays(net);
+
+            using var frozen = net.Freeze();
+            frozen.Predict(dummyX, dummyDest);
+            var (frBytes, frArrays) = MeasureReachableArrays(frozen);
+
+            string tmp = Path.Combine(Path.GetTempPath(), $"103k_ram_{Guid.NewGuid():N}.103k");
+            double diskKib;
+            try
+            {
+                NeuromorphicModelPersistence.SaveBinary(net, tmp);
+                diskKib = new FileInfo(tmp).Length / 1024.0;
+            }
+            finally { if (File.Exists(tmp)) File.Delete(tmp); }
+
+            double ratio = trBytes / (double)Math.Max(frBytes, 1);
+            Console.WriteLine($"| {label} | {trBytes / 1024.0:F1} KiB ({trArrays}) | {frBytes / 1024.0:F1} KiB ({frArrays}) | {ratio:F1}x | {diskKib:F1} |");
+        }
+        Console.WriteLine();
+    }
+
+    private static (long Bytes, int ArrayCount) MeasureReachableArrays(object root)
+    {
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var stack = new Stack<object>();
+        stack.Push(root);
+        visited.Add(root);
+        long bytes = 0;
+        int arrays = 0;
+
+        while (stack.Count > 0)
+        {
+            var obj = stack.Pop();
+            if (obj is Array arr)
+            {
+                arrays++;
+                var elemType = arr.GetType().GetElementType()!;
+                int elemSize = elemType.IsValueType && !elemType.IsEnum
+                    ? (elemType == typeof(bool) || elemType == typeof(byte) || elemType == typeof(sbyte) ? 1 :
+                       elemType == typeof(short) || elemType == typeof(ushort) ? 2 :
+                       elemType == typeof(long) || elemType == typeof(double) ? 8 :
+                       elemType == typeof(int) || elemType == typeof(uint) || elemType == typeof(float) ? 4 :
+                       IntPtr.Size)
+                    : IntPtr.Size;
+                bytes += 24 + (long)arr.Length * elemSize;
+                if (!elemType.IsValueType)
+                {
+                    foreach (var item in arr)
+                    {
+                        if (item != null && visited.Add(item)) stack.Push(item);
+                    }
+                }
+                continue;
+            }
+
+            var type = obj.GetType();
+            if (type.IsPrimitive || type.IsEnum || type == typeof(string)) continue;
+            for (var t = type; t != null && t != typeof(object); t = t.BaseType)
+            {
+                var fields = t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly);
+                foreach (var f in fields)
+                {
+                    if (f.FieldType.IsPrimitive || f.FieldType.IsEnum) continue;
+                    var val = f.GetValue(obj);
+                    if (val != null && visited.Add(val)) stack.Push(val);
+                }
+            }
+        }
+        return (bytes, arrays);
     }
 
     private static List<NeuromorphicLayerMap> BuildMaps(int[] sizes, float density, int seed)
