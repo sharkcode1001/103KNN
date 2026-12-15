@@ -28,22 +28,13 @@ jobs:
         $version = $env:GITHUB_REF -replace '^refs/tags/v', ''
         "VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       
-    - name: Update version in NuGet csproj files
+    - name: Update centralized package version in Directory.Build.props
       run: |
         $version = "${{ steps.version.outputs.VERSION }}"
-        $projects = @(
-          "103KNN.Neuromorphic.Core/103KNN.Neuromorphic.Core.csproj",
-          "103KNN.Neuromorphic.Recurrent/103KNN.Neuromorphic.Recurrent.csproj",
-          "103KNN.Neuromorphic.Convolutional/103KNN.Neuromorphic.Convolutional.csproj",
-          "103KNN.Neuromorphic.Reservoir/103KNN.Neuromorphic.Reservoir.csproj",
-          "103KNN.Neuromorphic.Tasks/103KNN.Neuromorphic.Tasks.csproj",
-          "103KNN.Neuromorphic.Meta/103KNN.Neuromorphic.csproj"
-        )
-        foreach ($proj in $projects) {
-          $content = Get-Content $proj
-          $content = $content -replace '<Version>.*</Version>', "<Version>$version</Version>"
-          Set-Content $proj $content
-        }
+        $props = "Directory.Build.props"
+        $content = Get-Content $props
+        $content = $content -replace '<NeuromorphicPackageVersion>.*</NeuromorphicPackageVersion>', "<NeuromorphicPackageVersion>$version</NeuromorphicPackageVersion>"
+        Set-Content $props $content -Encoding utf8
         
     - name: Restore
       run: dotnet restore 103KNN.slnx
