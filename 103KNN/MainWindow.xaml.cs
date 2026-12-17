@@ -978,6 +978,9 @@ public partial class MainWindow : Window
                     inferNormUs = evalCount > 0 ? infSw.Elapsed.TotalMicroseconds / evalCount : 0;
 
                     // Pure inference (pre-normalized)
+                    // NOTE: PredictNormalized routes through ModelTrainerEngine.Predict dispatch + _neuroPredScratch,
+                    // whereas Frozen below calls frozenEval.Predict directly. Compare Frozen vs PureCSharpSimdMlp.PredictInto
+                    // directly with identical warmup/denominator/percentiles/allocations when benchmarking rivals.
                     benchEngine.ResetTemporalState();
                     if ((arch == NetworkArchitectureType.LibQuid || arch == NetworkArchitectureType.Lstm) && normEval.Length >= 4)
                     {
@@ -1010,14 +1013,27 @@ public partial class MainWindow : Window
                         if (frozenEval != null && normEval.Length > 0)
                         {
                             var fDest = new float[frozenEval.OutputDim];
-                            for (int w = 0; w < 20; w++) frozenEval.Predict(normEval[w % normEval.Length], fDest);
-                            long frT0 = Stopwatch.GetTimestamp();
+                            for (int w = 0; w < 200; w++) frozenEval.Predict(normEval[w % normEval.Length], fDest);
+                            int frTotal = pureReps * normEval.Length;
+                            var frTimes = new double[frTotal];
+                            long frAlloc0 = GC.GetAllocatedBytesForCurrentThread();
+                            int frIdx = 0;
                             for (int rep = 0; rep < pureReps; rep++)
                                 for (int i = 0; i < normEval.Length; i++)
+                                {
+                                    long t0 = Stopwatch.GetTimestamp();
                                     frozenEval.Predict(normEval[i], fDest);
-                            long frT1 = Stopwatch.GetTimestamp();
-                            double frozenUs = ((frT1 - frT0) * 1_000_000.0 / Stopwatch.Frequency) / (pureReps * normEval.Length);
-                            BenchmarkLog($"  [103KNN Frozen] Pure: {frozenUs:F2} µs/sample (vs Predict: {inferPureUs:F2} µs/sample)");
+                                    long t1 = Stopwatch.GetTimestamp();
+                                    frTimes[frIdx++] = (t1 - t0) * 1_000_000.0 / Stopwatch.Frequency;
+                                }
+                            long frAlloc1 = GC.GetAllocatedBytesForCurrentThread();
+                            Array.Sort(frTimes);
+                            double frSum = 0; foreach (var t in frTimes) frSum += t;
+                            double frozenUs = frSum / frTotal;
+                            double frP50 = frTimes[frTotal / 2];
+                            double frP95 = frTimes[(int)(frTotal * 0.95)];
+                            double frAllocB = (double)(frAlloc1 - frAlloc0) / frTotal;
+                            BenchmarkLog($"  [103KNN Frozen direct] mean={frozenUs:F2} µs, p50={frP50:F2} µs, p95={frP95:F2} µs, alloc={frAllocB:F1} B (NOT directly comparable to PredictNormalized dispatch: {inferPureUs:F2} µs)");
                         }
                     }
                     int neuroSampleCount = Math.Max(1, normEval.Length);
