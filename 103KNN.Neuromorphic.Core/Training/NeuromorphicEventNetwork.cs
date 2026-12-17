@@ -61,10 +61,17 @@ public sealed class NeuromorphicEventNetwork : IDisposable
         public readonly float[] Thresholds;
         public readonly float[] LastTimestamps;
         public readonly float[] RefractoryUntil;
-        public float[]? Eligibility; // [in * out] lazy-allocated when three-factor plasticity is enabled
+        public float[]? Eligibility; // [in * out] if dense, [active] if sparse; lazy-allocated and reused by TrainEvents/AdaptOnline
+        public int[]? ActiveSynapseStamp;
+        public int[]? ActiveSynapseList;
+        public int ActiveSynapseStampValue;
         public readonly bool[] ScratchTouched;
         public readonly float[] ScratchPostAct;
         public readonly float[] ScratchMod;
+        public readonly float[] ScratchLastEff;
+        public readonly float[] ScratchDelta;
+        public readonly float[] ScratchColDecay;
+        public readonly int[] ScratchTouchedList;
 
         public EventLayer(NeuromorphicLayerMap map, Random rng, float baseThreshold)
         {
@@ -79,6 +86,10 @@ public sealed class NeuromorphicEventNetwork : IDisposable
             ScratchTouched = new bool[OutputDim];
             ScratchPostAct = new float[OutputDim];
             ScratchMod = new float[OutputDim];
+            ScratchLastEff = new float[OutputDim];
+            ScratchDelta = new float[OutputDim];
+            ScratchColDecay = new float[OutputDim];
+            ScratchTouchedList = new int[OutputDim];
             Array.Fill(Thresholds, baseThreshold);
             Array.Fill(RefractoryUntil, -1f);
 
@@ -312,12 +323,25 @@ public sealed class NeuromorphicEventNetwork : IDisposable
         for (int l = 0; l < nLayers; l++)
         {
             var layer = _layers[l];
-            layer.Eligibility ??= new float[layer.InputDim * layer.OutputDim];
-            Array.Clear(layer.Eligibility);
+            int synCap = layer.IsFullyConnected ? (layer.InputDim * layer.OutputDim) : layer.ForwardWeights!.Length;
+            layer.Eligibility ??= new float[synCap];
+            layer.ActiveSynapseStamp ??= new int[synCap];
+            layer.ActiveSynapseList ??= new int[synCap];
+            if (layer.ActiveSynapseStampValue == int.MaxValue)
+            {
+                Array.Clear(layer.ActiveSynapseStamp);
+                layer.ActiveSynapseStampValue = 0;
+            }
+            layer.ActiveSynapseStampValue++;
             Array.Clear(layer.ScratchTouched);
             Array.Clear(layer.ScratchPostAct);
             Array.Clear(layer.ScratchMod);
         }
+
+        const float RebaseThreshold = 14.0f;
+        Span<int> activeCounts = nLayers <= 32 ? stackalloc int[nLayers] : new int[nLayers];
+        Span<float> epochT0 = nLayers <= 32 ? stackalloc float[nLayers] : new float[nLayers];
+        bool trackDecay = useEligibilityTraces && EligibilityDecayRate > 0f;
 
         if (!events.IsEmpty)
         {
@@ -332,6 +356,7 @@ public sealed class NeuromorphicEventNetwork : IDisposable
             GradedEvent[] nextBuf = _bufB;
             float baseTheta = _config.BaseThreshold;
             float adaptRate = _config.ThresholdAdaptationRate;
+            float eRate = EligibilityDecayRate;
 
             for (int l = 0; l < nLayers; l++)
             {
@@ -345,6 +370,11 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                 float[] refUntil = layer.RefractoryUntil;
                 float[] biases = layer.Biases;
                 float[] elig = layer.Eligibility!;
+                int[] synStamp = layer.ActiveSynapseStamp!;
+                int[] synList = layer.ActiveSynapseList!;
+                int curStamp = layer.ActiveSynapseStampValue;
+                int activeCount = 0;
+                float t0 = currentBuf[0].Timestamp;
                 bool[] touched = layer.ScratchTouched;
                 float[] postAct = layer.ScratchPostAct;
                 int nextCount = 0;
@@ -369,12 +399,6 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                                 if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
                                 if (_threshDecayRate > 0f && theta[j] != baseTheta)
                                     theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
-                                if (useEligibilityTraces && EligibilityDecayRate > 0f)
-                                {
-                                    float eDec = MathF.Exp(-dt * EligibilityDecayRate);
-                                    for (int p = 0; p < layer.InputDim; p++)
-                                        elig[p * lOut + j] *= eDec;
-                                }
                                 lastT[j] = t;
                             }
 
@@ -407,10 +431,36 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                                 }
                             }
                             postAct[j] = postFactor;
+                            int synIdx = row + j;
+                            if (synStamp[synIdx] != curStamp)
+                            {
+                                synStamp[synIdx] = curStamp;
+                                synList[activeCount++] = synIdx;
+                            }
                             if (useEligibilityTraces)
-                                elig[row + j] += inputVal * postFactor;
+                            {
+                                if (trackDecay)
+                                {
+                                    float arg = eRate * (lastT[j] - t0);
+                                    if (arg > RebaseThreshold || arg < -RebaseThreshold)
+                                    {
+                                        float rebaseScale = MathF.Exp(-arg);
+                                        for (int a = 0; a < activeCount; a++)
+                                            elig[synList[a]] *= rebaseScale;
+                                        t0 = lastT[j];
+                                        arg = 0f;
+                                    }
+                                    elig[synIdx] += inputVal * postFactor * MathF.Exp(arg);
+                                }
+                                else
+                                {
+                                    elig[synIdx] += inputVal * postFactor;
+                                }
+                            }
                             else
-                                elig[row + j] = inputVal * postFactor;
+                            {
+                                elig[synIdx] = inputVal * postFactor;
+                            }
                         }
                     }
                     else
@@ -430,12 +480,6 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                                 if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
                                 if (_threshDecayRate > 0f && theta[j] != baseTheta)
                                     theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
-                                if (useEligibilityTraces && EligibilityDecayRate > 0f)
-                                {
-                                    float eDec = MathF.Exp(-dt * EligibilityDecayRate);
-                                    for (int p = 0; p < layer.InputDim; p++)
-                                        elig[p * lOut + j] *= eDec;
-                                }
                                 lastT[j] = t;
                             }
 
@@ -468,13 +512,40 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                                 }
                             }
                             postAct[j] = postFactor;
+                            if (synStamp[k] != curStamp)
+                            {
+                                synStamp[k] = curStamp;
+                                synList[activeCount++] = k;
+                            }
                             if (useEligibilityTraces)
-                                elig[src * lOut + j] += inputVal * postFactor;
+                            {
+                                if (trackDecay)
+                                {
+                                    float arg = eRate * (lastT[j] - t0);
+                                    if (arg > RebaseThreshold || arg < -RebaseThreshold)
+                                    {
+                                        float rebaseScale = MathF.Exp(-arg);
+                                        for (int a = 0; a < activeCount; a++)
+                                            elig[synList[a]] *= rebaseScale;
+                                        t0 = lastT[j];
+                                        arg = 0f;
+                                    }
+                                    elig[k] += inputVal * postFactor * MathF.Exp(arg);
+                                }
+                                else
+                                {
+                                    elig[k] += inputVal * postFactor;
+                                }
+                            }
                             else
-                                elig[src * lOut + j] = inputVal * postFactor;
+                            {
+                                elig[k] = inputVal * postFactor;
+                            }
                         }
                     }
                 }
+                activeCounts[l] = activeCount;
+                epochT0[l] = t0;
                 currentCount = nextCount;
                 (currentBuf, nextBuf) = (nextBuf, currentBuf);
             }
@@ -489,7 +560,17 @@ public sealed class NeuromorphicEventNetwork : IDisposable
         }
         mse /= outDim;
 
-        if (learningRate <= 0f) return mse;
+        if (learningRate <= 0f)
+        {
+            for (int l = 0; l < nLayers; l++)
+            {
+                float[] elig = _layers[l].Eligibility!;
+                int[] synList = _layers[l].ActiveSynapseList!;
+                int aCnt = activeCounts[l];
+                for (int a = 0; a < aCnt; a++) elig[synList[a]] = 0f;
+            }
+            return mse;
+        }
 
         for (int l = nLayers - 2; l >= 0; l--)
         {
@@ -531,43 +612,45 @@ public sealed class NeuromorphicEventNetwork : IDisposable
             float[] mod = layer.ScratchMod;
             float[] elig = layer.Eligibility!;
             bool[] touched = layer.ScratchTouched;
+            int[] synList = layer.ActiveSynapseList!;
+            int aCnt = activeCounts[l];
             int lOut = layer.OutputDim;
+            float[] colDec = layer.ScratchColDecay;
+            float t0 = epochT0[l];
+            float[] lastT = layer.LastTimestamps;
 
             for (int j = 0; j < lOut; j++)
             {
                 if (!touched[j]) continue;
                 layer.Biases[j] += learningRate * Math.Clamp(mod[j] * layer.ScratchPostAct[j], -1f, 1f);
+                colDec[j] = trackDecay ? MathF.Exp(-EligibilityDecayRate * (lastT[j] - t0)) : 1f;
             }
 
             if (layer.IsFullyConnected)
             {
                 float[] wT = layer.WeightsT!;
-                for (int src = 0; src < layer.InputDim; src++)
+                for (int a = 0; a < aCnt; a++)
                 {
-                    int row = src * lOut;
-                    for (int j = 0; j < lOut; j++)
-                    {
-                        float eVal = elig[row + j];
-                        if (eVal == 0f) continue;
-                        wT[row + j] += learningRate * Math.Clamp(mod[j] * eVal, -1f, 1f);
-                    }
+                    int synIdx = synList[a];
+                    int j = synIdx % lOut;
+                    float eVal = elig[synIdx] * colDec[j];
+                    elig[synIdx] = 0f;
+                    if (eVal == 0f) continue;
+                    wT[synIdx] += learningRate * Math.Clamp(mod[j] * eVal, -1f, 1f);
                 }
             }
             else
             {
-                int[] fOff = layer.ForwardOffsets!;
                 int[] fTgt = layer.ForwardTargets!;
                 float[] fW = layer.ForwardWeights!;
-                for (int src = 0; src < layer.InputDim; src++)
+                for (int a = 0; a < aCnt; a++)
                 {
-                    int row = src * lOut;
-                    for (int k = fOff[src]; k < fOff[src + 1]; k++)
-                    {
-                        int j = fTgt[k];
-                        float eVal = elig[row + j];
-                        if (eVal == 0f) continue;
-                        fW[k] += learningRate * Math.Clamp(mod[j] * eVal, -1f, 1f);
-                    }
+                    int k = synList[a];
+                    int j = fTgt[k];
+                    float eVal = elig[k] * colDec[j];
+                    elig[k] = 0f;
+                    if (eVal == 0f) continue;
+                    fW[k] += learningRate * Math.Clamp(mod[j] * eVal, -1f, 1f);
                 }
             }
         }
@@ -774,107 +857,185 @@ public sealed class NeuromorphicEventNetwork : IDisposable
 
             int nextCount = 0;
 
-            for (int e = 0; e < currentCount; e++)
+            if (isOutput)
             {
-                var ev = currentBuf[e];
-                int src = ev.Source;
-                float t = ev.Timestamp;
-                float inputVal = ev.Amplitude * ev.Polarity;
-                if (t > lastTs) lastTs = t;
+                bool[] outTouched = layer.ScratchTouched;
+                Array.Clear(outTouched);
+                int[] outTouchedList = layer.ScratchTouchedList;
+                int outTouchedCount = 0;
 
-                if (layer.IsFullyConnected)
+                for (int e = 0; e < currentCount; e++)
                 {
-                    float[] wT = layer.WeightsT!;
-                    int row = src * lOut;
-                    totalSynOps += lOut;
-                    for (int j = 0; j < lOut; j++)
+                    var ev = currentBuf[e];
+                    int src = ev.Source;
+                    float t = ev.Timestamp;
+                    float inputVal = ev.Amplitude * ev.Polarity;
+                    if (t > lastTs) lastTs = t;
+
+                    if (layer.IsFullyConnected)
                     {
-                        totalNeuronsUpdated++;
-                        if (t < refUntil[j]) continue;
-
-                        float dt = t - lastT[j];
-                        if (dt > 0f)
+                        float[] wT = layer.WeightsT!;
+                        int row = src * lOut;
+                        totalSynOps += lOut;
+                        for (int j = 0; j < lOut; j++)
                         {
-                            if (_decayRate > 0f)
-                                v[j] *= MathF.Exp(-dt * _decayRate);
-                            if (_threshDecayRate > 0f && theta[j] != baseTheta)
-                                theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
-                            lastT[j] = t;
-                        }
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
 
-                        v[j] += wT[row + j] * inputVal;
-                        float eff = v[j] + biases[j];
-
-                        if (isOutput)
-                        {
-                            float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
-                            _outputCache[j] = 1.2f * sig - 0.1f;
-                        }
-                        else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
-                        {
-                            if (nextCount >= nextBuf.Length)
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
                             {
-                                Array.Resize(ref nextBuf, nextBuf.Length * 2);
-                                if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                if (_decayRate > 0f)
+                                    v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
                             }
-                            nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
-                            v[j] -= theta[j];
-                            theta[j] += adaptRate;
-                            refUntil[j] = t + _refractoryPeriod;
+
+                            v[j] += wT[row + j] * inputVal;
+                            if (!outTouched[j])
+                            {
+                                outTouched[j] = true;
+                                outTouchedList[outTouchedCount++] = j;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int[] fOffsets = layer.ForwardOffsets!;
+                        int[] fTargets = layer.ForwardTargets!;
+                        float[] fWeights = layer.ForwardWeights!;
+                        int start = fOffsets[src];
+                        int end = fOffsets[src + 1];
+                        totalSynOps += (end - start);
+
+                        for (int k = start; k < end; k++)
+                        {
+                            int j = fTargets[k];
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
+
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f)
+                                    v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+
+                            v[j] += fWeights[k] * inputVal;
+                            if (!outTouched[j])
+                            {
+                                outTouched[j] = true;
+                                outTouchedList[outTouchedCount++] = j;
+                            }
                         }
                     }
                 }
-                else
+
+                for (int ti = 0; ti < outTouchedCount; ti++)
                 {
-                    int[] fOffsets = layer.ForwardOffsets!;
-                    int[] fTargets = layer.ForwardTargets!;
-                    float[] fWeights = layer.ForwardWeights!;
-                    int start = fOffsets[src];
-                    int end = fOffsets[src + 1];
-                    totalSynOps += (end - start);
-
-                    for (int k = start; k < end; k++)
-                    {
-                        int j = fTargets[k];
-                        totalNeuronsUpdated++;
-                        if (t < refUntil[j]) continue;
-
-                        float dt = t - lastT[j];
-                        if (dt > 0f)
-                        {
-                            if (_decayRate > 0f)
-                                v[j] *= MathF.Exp(-dt * _decayRate);
-                            if (_threshDecayRate > 0f && theta[j] != baseTheta)
-                                theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
-                            lastT[j] = t;
-                        }
-
-                        v[j] += fWeights[k] * inputVal;
-                        float eff = v[j] + biases[j];
-
-                        if (isOutput)
-                        {
-                            float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
-                            _outputCache[j] = 1.2f * sig - 0.1f;
-                        }
-                        else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
-                        {
-                            if (nextCount >= nextBuf.Length)
-                            {
-                                Array.Resize(ref nextBuf, nextBuf.Length * 2);
-                                if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
-                            }
-                            nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
-                            v[j] -= theta[j];
-                            theta[j] += adaptRate;
-                            refUntil[j] = t + _refractoryPeriod;
-                        }
-                    }
+                    int j = outTouchedList[ti];
+                    outTouched[j] = false;
+                    float eff = v[j] + biases[j];
+                    float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                    _outputCache[j] = 1.2f * sig - 0.1f;
                 }
             }
+            else
+            {
+                for (int e = 0; e < currentCount; e++)
+                {
+                    var ev = currentBuf[e];
+                    int src = ev.Source;
+                    float t = ev.Timestamp;
+                    float inputVal = ev.Amplitude * ev.Polarity;
+                    if (t > lastTs) lastTs = t;
 
-            if (!isOutput)
+                    if (layer.IsFullyConnected)
+                    {
+                        float[] wT = layer.WeightsT!;
+                        int row = src * lOut;
+                        totalSynOps += lOut;
+                        for (int j = 0; j < lOut; j++)
+                        {
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
+
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f)
+                                    v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+
+                            v[j] += wT[row + j] * inputVal;
+                            float eff = v[j] + biases[j];
+
+                            if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            {
+                                if (nextCount >= nextBuf.Length)
+                                {
+                                    Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                    if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                }
+                                nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                v[j] -= theta[j];
+                                theta[j] += adaptRate;
+                                refUntil[j] = t + _refractoryPeriod;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int[] fOffsets = layer.ForwardOffsets!;
+                        int[] fTargets = layer.ForwardTargets!;
+                        float[] fWeights = layer.ForwardWeights!;
+                        int start = fOffsets[src];
+                        int end = fOffsets[src + 1];
+                        totalSynOps += (end - start);
+
+                        for (int k = start; k < end; k++)
+                        {
+                            int j = fTargets[k];
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
+
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f)
+                                    v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+
+                            v[j] += fWeights[k] * inputVal;
+                            float eff = v[j] + biases[j];
+
+                            if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            {
+                                if (nextCount >= nextBuf.Length)
+                                {
+                                    Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                    if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                }
+                                nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                v[j] -= theta[j];
+                                theta[j] += adaptRate;
+                                refUntil[j] = t + _refractoryPeriod;
+                            }
+                        }
+                    }
+                }
                 totalHiddenEmitted += nextCount;
+            }
 
             currentCount = nextCount;
             (currentBuf, nextBuf) = (nextBuf, currentBuf);
@@ -911,29 +1072,247 @@ public sealed class NeuromorphicEventNetwork : IDisposable
             return HasMargin(marginThreshold);
         }
 
+        int inDim = InputDim;
         long totHidden = 0, totOps = 0, totNeurons = 0;
         float lastTs = events[0].Timestamp;
         for (int i = 0; i < events.Length; i++)
         {
-            PredictEvents(events.Slice(i, 1), destination, out var stepM);
-            totHidden += stepM.HiddenEventsEmitted;
-            totOps += stepM.SynapticOps;
-            totNeurons += stepM.NeuronsUpdated;
-            lastTs = stepM.LastTimestamp;
+            ref readonly var ev = ref events[i];
+            if ((uint)ev.Source >= (uint)inDim)
+                throw new ArgumentOutOfRangeException(nameof(events), $"Evento {i} con Source={ev.Source} fuera de [0, {inDim}).");
+            if (!float.IsFinite(ev.Timestamp) || !float.IsFinite(ev.Amplitude))
+                throw new ArgumentOutOfRangeException(nameof(events), $"Evento {i} contiene valores no finitos.");
+
+            PredictSingleEventInternal(in ev, out long h, out long ops, out long nUpd);
+            totHidden += h;
+            totOps += ops;
+            totNeurons += nUpd;
+            if (ev.Timestamp > lastTs) lastTs = ev.Timestamp;
 
             if (HasMargin(marginThreshold))
             {
+                _outputCache.AsSpan().CopyTo(destination);
                 eventsConsumed = i + 1;
-                decisionTime = events[i].Timestamp;
+                decisionTime = ev.Timestamp;
                 metrics = new EventMetrics(eventsConsumed, totHidden, totOps, totNeurons, lastTs);
                 return true;
             }
         }
 
+        _outputCache.AsSpan().CopyTo(destination);
         eventsConsumed = events.Length;
         decisionTime = lastTs;
         metrics = new EventMetrics(events.Length, totHidden, totOps, totNeurons, lastTs);
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private void PredictSingleEventInternal(ref readonly GradedEvent firstEvent, out long totalHiddenEmitted, out long totalSynOps, out long totalNeuronsUpdated)
+    {
+        _bufA[0] = firstEvent;
+        int currentCount = 1;
+        GradedEvent[] currentBuf = _bufA;
+        GradedEvent[] nextBuf = _bufB;
+
+        totalHiddenEmitted = 0;
+        totalSynOps = 0;
+        totalNeuronsUpdated = 0;
+
+        float baseTheta = _config.BaseThreshold;
+        float adaptRate = _config.ThresholdAdaptationRate;
+        int layerCount = _layers.Length;
+
+        for (int l = 0; l < layerCount; l++)
+        {
+            if (currentCount == 0) break;
+
+            var layer = _layers[l];
+            bool isOutput = (l == layerCount - 1);
+            int lOut = layer.OutputDim;
+            float[] v = layer.Voltages;
+            float[] theta = layer.Thresholds;
+            float[] lastT = layer.LastTimestamps;
+            float[] refUntil = layer.RefractoryUntil;
+            float[] biases = layer.Biases;
+            int nextCount = 0;
+
+            if (isOutput)
+            {
+                bool[] outTouched = layer.ScratchTouched;
+                Array.Clear(outTouched);
+                int[] outTouchedList = layer.ScratchTouchedList;
+                int outTouchedCount = 0;
+
+                for (int e = 0; e < currentCount; e++)
+                {
+                    var ev = currentBuf[e];
+                    int src = ev.Source;
+                    float t = ev.Timestamp;
+                    float inputVal = ev.Amplitude * ev.Polarity;
+
+                    if (layer.IsFullyConnected)
+                    {
+                        float[] wT = layer.WeightsT!;
+                        int row = src * lOut;
+                        totalSynOps += lOut;
+                        for (int j = 0; j < lOut; j++)
+                        {
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
+
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+
+                            v[j] += wT[row + j] * inputVal;
+                            if (!outTouched[j])
+                            {
+                                outTouched[j] = true;
+                                outTouchedList[outTouchedCount++] = j;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int[] fOffsets = layer.ForwardOffsets!;
+                        int[] fTargets = layer.ForwardTargets!;
+                        float[] fWeights = layer.ForwardWeights!;
+                        int start = fOffsets[src];
+                        int end = fOffsets[src + 1];
+                        totalSynOps += (end - start);
+
+                        for (int k = start; k < end; k++)
+                        {
+                            int j = fTargets[k];
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
+
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+
+                            v[j] += fWeights[k] * inputVal;
+                            if (!outTouched[j])
+                            {
+                                outTouched[j] = true;
+                                outTouchedList[outTouchedCount++] = j;
+                            }
+                        }
+                    }
+                }
+
+                for (int ti = 0; ti < outTouchedCount; ti++)
+                {
+                    int j = outTouchedList[ti];
+                    outTouched[j] = false;
+                    float eff = v[j] + biases[j];
+                    float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
+                    _outputCache[j] = 1.2f * sig - 0.1f;
+                }
+            }
+            else
+            {
+                for (int e = 0; e < currentCount; e++)
+                {
+                    var ev = currentBuf[e];
+                    int src = ev.Source;
+                    float t = ev.Timestamp;
+                    float inputVal = ev.Amplitude * ev.Polarity;
+
+                    if (layer.IsFullyConnected)
+                    {
+                        float[] wT = layer.WeightsT!;
+                        int row = src * lOut;
+                        totalSynOps += lOut;
+                        for (int j = 0; j < lOut; j++)
+                        {
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
+
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+
+                            v[j] += wT[row + j] * inputVal;
+                            float eff = v[j] + biases[j];
+
+                            if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            {
+                                if (nextCount >= nextBuf.Length)
+                                {
+                                    Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                    if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                }
+                                nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                v[j] -= theta[j];
+                                theta[j] += adaptRate;
+                                refUntil[j] = t + _refractoryPeriod;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int[] fOffsets = layer.ForwardOffsets!;
+                        int[] fTargets = layer.ForwardTargets!;
+                        float[] fWeights = layer.ForwardWeights!;
+                        int start = fOffsets[src];
+                        int end = fOffsets[src + 1];
+                        totalSynOps += (end - start);
+
+                        for (int k = start; k < end; k++)
+                        {
+                            int j = fTargets[k];
+                            totalNeuronsUpdated++;
+                            if (t < refUntil[j]) continue;
+
+                            float dt = t - lastT[j];
+                            if (dt > 0f)
+                            {
+                                if (_decayRate > 0f) v[j] *= MathF.Exp(-dt * _decayRate);
+                                if (_threshDecayRate > 0f && theta[j] != baseTheta)
+                                    theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
+                                lastT[j] = t;
+                            }
+
+                            v[j] += fWeights[k] * inputVal;
+                            float eff = v[j] + biases[j];
+
+                            if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            {
+                                if (nextCount >= nextBuf.Length)
+                                {
+                                    Array.Resize(ref nextBuf, nextBuf.Length * 2);
+                                    if (ReferenceEquals(nextBuf, _bufB)) _bufB = nextBuf; else _bufA = nextBuf;
+                                }
+                                nextBuf[nextCount++] = new GradedEvent(j, t, eff, (sbyte)(eff >= 0f ? 1 : -1));
+                                v[j] -= theta[j];
+                                theta[j] += adaptRate;
+                                refUntil[j] = t + _refractoryPeriod;
+                            }
+                        }
+                    }
+                }
+                totalHiddenEmitted += nextCount;
+            }
+
+            currentCount = nextCount;
+            (currentBuf, nextBuf) = (nextBuf, currentBuf);
+        }
     }
 
     private bool HasMargin(float marginThreshold)
@@ -966,19 +1345,29 @@ public sealed class NeuromorphicEventNetwork : IDisposable
 
         if (resetState) ResetState();
 
-        // Record layer-by-layer trace using the exact same lazy propagation semantics
         int nLayers = _layers.Length;
-        var layerTraces = new float[nLayers][];
-        var layerLastEff = new float[nLayers][];
-        var layerTouched = new bool[nLayers][];
         for (int l = 0; l < nLayers; l++)
         {
-            int inD = _layers[l].InputDim;
-            int outD = _layers[l].OutputDim;
-            layerTraces[l] = new float[inD * outD];
-            layerLastEff[l] = new float[outD];
-            layerTouched[l] = new bool[outD];
+            var layer = _layers[l];
+            int synCap = layer.IsFullyConnected ? (layer.InputDim * layer.OutputDim) : layer.ForwardWeights!.Length;
+            layer.Eligibility ??= new float[synCap];
+            layer.ActiveSynapseStamp ??= new int[synCap];
+            layer.ActiveSynapseList ??= new int[synCap];
+            if (layer.ActiveSynapseStampValue == int.MaxValue)
+            {
+                Array.Clear(layer.ActiveSynapseStamp);
+                layer.ActiveSynapseStampValue = 0;
+            }
+            layer.ActiveSynapseStampValue++;
+            Array.Clear(layer.ScratchTouched);
+            Array.Clear(layer.ScratchLastEff);
+            Array.Clear(layer.ScratchDelta);
         }
+
+        const float RebaseThreshold = 14.0f;
+        Span<int> activeCounts = nLayers <= 32 ? stackalloc int[nLayers] : new int[nLayers];
+        Span<float> epochT0 = nLayers <= 32 ? stackalloc float[nLayers] : new float[nLayers];
+        bool trackDecay = _decayRate > 0f;
 
         if (!events.IsEmpty)
         {
@@ -1005,9 +1394,14 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                 float[] lastT = layer.LastTimestamps;
                 float[] refUntil = layer.RefractoryUntil;
                 float[] biases = layer.Biases;
-                float[] trace = layerTraces[l];
-                float[] lastEff = layerLastEff[l];
-                bool[] touched = layerTouched[l];
+                float[] trace = layer.Eligibility!;
+                int[] synStamp = layer.ActiveSynapseStamp!;
+                int[] synList = layer.ActiveSynapseList!;
+                int curStamp = layer.ActiveSynapseStampValue;
+                int activeCount = 0;
+                float t0 = currentBuf[0].Timestamp;
+                float[] lastEff = layer.ScratchLastEff;
+                bool[] touched = layer.ScratchTouched;
                 int nextCount = 0;
 
                 for (int e = 0; e < currentCount; e++)
@@ -1025,29 +1419,44 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                         {
                             if (t < refUntil[j]) continue;
                             float dt = t - lastT[j];
-                            float dec = (dt > 0f && _decayRate > 0f) ? MathF.Exp(-dt * _decayRate) : 1f;
                             if (dt > 0f)
                             {
-                                v[j] *= dec;
+                                if (trackDecay) v[j] *= MathF.Exp(-dt * _decayRate);
                                 if (_threshDecayRate > 0f && theta[j] != baseTheta)
                                     theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
                                 lastT[j] = t;
                             }
-                            for (int p = 0; p < layer.InputDim; p++)
-                                if (dec != 1f) trace[p * lOut + j] *= dec;
-                            trace[row + j] += inputVal;
 
-                            v[j] += wT[row + j] * inputVal;
+                            int synIdx = row + j;
+                            if (synStamp[synIdx] != curStamp)
+                            {
+                                synStamp[synIdx] = curStamp;
+                                synList[activeCount++] = synIdx;
+                            }
+                            if (trackDecay)
+                            {
+                                float arg = _decayRate * (lastT[j] - t0);
+                                if (arg > RebaseThreshold || arg < -RebaseThreshold)
+                                {
+                                    float rebaseScale = MathF.Exp(-arg);
+                                    for (int a = 0; a < activeCount; a++)
+                                        trace[synList[a]] *= rebaseScale;
+                                    t0 = lastT[j];
+                                    arg = 0f;
+                                }
+                                trace[synIdx] += inputVal * MathF.Exp(arg);
+                            }
+                            else
+                            {
+                                trace[synIdx] += inputVal;
+                            }
+
+                            v[j] += wT[synIdx] * inputVal;
                             float eff = v[j] + biases[j];
                             lastEff[j] = eff;
                             touched[j] = true;
 
-                            if (isOutput)
-                            {
-                                float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
-                                _outputCache[j] = 1.2f * sig - 0.1f;
-                            }
-                            else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            if (!isOutput && eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
                             {
                                 if (nextCount >= nextBuf.Length)
                                 {
@@ -1073,29 +1482,43 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                             int j = fTargets[k];
                             if (t < refUntil[j]) continue;
                             float dt = t - lastT[j];
-                            float dec = (dt > 0f && _decayRate > 0f) ? MathF.Exp(-dt * _decayRate) : 1f;
                             if (dt > 0f)
                             {
-                                v[j] *= dec;
+                                if (trackDecay) v[j] *= MathF.Exp(-dt * _decayRate);
                                 if (_threshDecayRate > 0f && theta[j] != baseTheta)
                                     theta[j] = baseTheta + (theta[j] - baseTheta) * MathF.Exp(-dt * _threshDecayRate);
                                 lastT[j] = t;
                             }
-                            for (int p = 0; p < layer.InputDim; p++)
-                                if (dec != 1f) trace[p * lOut + j] *= dec;
-                            trace[src * lOut + j] += inputVal;
+
+                            if (synStamp[k] != curStamp)
+                            {
+                                synStamp[k] = curStamp;
+                                synList[activeCount++] = k;
+                            }
+                            if (trackDecay)
+                            {
+                                float arg = _decayRate * (lastT[j] - t0);
+                                if (arg > RebaseThreshold || arg < -RebaseThreshold)
+                                {
+                                    float rebaseScale = MathF.Exp(-arg);
+                                    for (int a = 0; a < activeCount; a++)
+                                        trace[synList[a]] *= rebaseScale;
+                                    t0 = lastT[j];
+                                    arg = 0f;
+                                }
+                                trace[k] += inputVal * MathF.Exp(arg);
+                            }
+                            else
+                            {
+                                trace[k] += inputVal;
+                            }
 
                             v[j] += fWeights[k] * inputVal;
                             float eff = v[j] + biases[j];
                             lastEff[j] = eff;
                             touched[j] = true;
 
-                            if (isOutput)
-                            {
-                                float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(eff, -20f, 20f)));
-                                _outputCache[j] = 1.2f * sig - 0.1f;
-                            }
-                            else if (eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
+                            if (!isOutput && eff >= theta[j] && (MaxHiddenEventsPerStep <= 0 || nextCount < MaxHiddenEventsPerStep))
                             {
                                 if (nextCount >= nextBuf.Length)
                                 {
@@ -1110,16 +1533,26 @@ public sealed class NeuromorphicEventNetwork : IDisposable
                         }
                     }
                 }
+
+                if (isOutput)
+                {
+                    for (int j = 0; j < lOut; j++)
+                    {
+                        if (!touched[j]) continue;
+                        float sig = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(lastEff[j], -20f, 20f)));
+                        _outputCache[j] = 1.2f * sig - 0.1f;
+                    }
+                }
+
+                activeCounts[l] = activeCount;
+                epochT0[l] = t0;
                 currentCount = nextCount;
                 (currentBuf, nextBuf) = (nextBuf, currentBuf);
             }
         }
 
         float mse = 0f;
-        var deltas = new float[nLayers][];
-        for (int l = 0; l < nLayers; l++) deltas[l] = new float[_layers[l].OutputDim];
-
-        float[] outDelta = deltas[nLayers - 1];
+        float[] outDelta = _layers[nLayers - 1].ScratchDelta;
         for (int j = 0; j < outDim; j++)
         {
             float err = _outputCache[j] - target[j];
@@ -1130,17 +1563,27 @@ public sealed class NeuromorphicEventNetwork : IDisposable
         }
         mse /= outDim;
 
-        if (learningRate <= 0f) return mse;
+        if (learningRate <= 0f)
+        {
+            for (int l = 0; l < nLayers; l++)
+            {
+                float[] trace = _layers[l].Eligibility!;
+                int[] synList = _layers[l].ActiveSynapseList!;
+                int aCnt = activeCounts[l];
+                for (int a = 0; a < aCnt; a++) trace[synList[a]] = 0f;
+            }
+            return mse;
+        }
 
         // Surrogate backprop through touched neurons
         for (int l = nLayers - 2; l >= 0; l--)
         {
             var nextLayer = _layers[l + 1];
-            float[] nextDelta = deltas[l + 1];
-            float[] curDelta = deltas[l];
+            float[] nextDelta = nextLayer.ScratchDelta;
+            float[] curDelta = _layers[l].ScratchDelta;
             float[] curTheta = _layers[l].Thresholds;
-            float[] curEff = layerLastEff[l];
-            bool[] curTouched = layerTouched[l];
+            float[] curEff = _layers[l].ScratchLastEff;
+            bool[] curTouched = _layers[l].ScratchTouched;
 
             if (nextLayer.IsFullyConnected)
             {
@@ -1180,48 +1623,50 @@ public sealed class NeuromorphicEventNetwork : IDisposable
         for (int l = 0; l < nLayers; l++)
         {
             var layer = _layers[l];
-            float[] d = deltas[l];
-            float[] trace = layerTraces[l];
-            bool[] touched = layerTouched[l];
+            float[] d = layer.ScratchDelta;
+            float[] trace = layer.Eligibility!;
+            bool[] touched = layer.ScratchTouched;
+            int[] synList = layer.ActiveSynapseList!;
+            int aCnt = activeCounts[l];
             int lOut = layer.OutputDim;
+            float[] colDec = layer.ScratchColDecay;
+            float t0 = epochT0[l];
+            float[] lastT = layer.LastTimestamps;
 
             for (int j = 0; j < lOut; j++)
             {
                 if (!touched[j]) continue;
                 layer.Biases[j] -= learningRate * Math.Clamp(d[j], -1f, 1f);
+                colDec[j] = trackDecay ? MathF.Exp(-_decayRate * (lastT[j] - t0)) : 1f;
             }
 
             if (layer.IsFullyConnected)
             {
                 float[] wT = layer.WeightsT!;
-                for (int src = 0; src < layer.InputDim; src++)
+                for (int a = 0; a < aCnt; a++)
                 {
-                    int row = src * lOut;
-                    for (int j = 0; j < lOut; j++)
-                    {
-                        float tr = trace[row + j];
-                        if (tr == 0f) continue;
-                        float grad = Math.Clamp(d[j] * tr, -1f, 1f);
-                        wT[row + j] -= learningRate * grad;
-                    }
+                    int synIdx = synList[a];
+                    int j = synIdx % lOut;
+                    float tr = trace[synIdx] * colDec[j];
+                    trace[synIdx] = 0f;
+                    if (tr == 0f) continue;
+                    float grad = Math.Clamp(d[j] * tr, -1f, 1f);
+                    wT[synIdx] -= learningRate * grad;
                 }
             }
             else
             {
-                int[] fOff = layer.ForwardOffsets!;
                 int[] fTgt = layer.ForwardTargets!;
                 float[] fW = layer.ForwardWeights!;
-                for (int src = 0; src < layer.InputDim; src++)
+                for (int a = 0; a < aCnt; a++)
                 {
-                    int row = src * lOut;
-                    for (int k = fOff[src]; k < fOff[src + 1]; k++)
-                    {
-                        int j = fTgt[k];
-                        float tr = trace[row + j];
-                        if (tr == 0f) continue;
-                        float grad = Math.Clamp(d[j] * tr, -1f, 1f);
-                        fW[k] -= learningRate * grad;
-                    }
+                    int k = synList[a];
+                    int j = fTgt[k];
+                    float tr = trace[k] * colDec[j];
+                    trace[k] = 0f;
+                    if (tr == 0f) continue;
+                    float grad = Math.Clamp(d[j] * tr, -1f, 1f);
+                    fW[k] -= learningRate * grad;
                 }
             }
         }
