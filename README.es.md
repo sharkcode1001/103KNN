@@ -6,7 +6,7 @@
 
 `103KNN` combina un motor de redes neuronales de espigas (SNN) impulsado por eventos **100% en C# puro** (`103KNN.Neuromorphic`) con un estudio WPF interactivo para diseñar topologías dispersas, entrenar modelos y comparar arquitecturas neuromórficas frente a redes estáticas, dinámicas y líquidas.
 
-> ⚠️ **FASE EXPERIMENTAL / PRE-RELEASE ALPHA (`1.0.1-alpha.6`, propuesta siguiente: `1.0.1-alpha.7`)**  
+> ⚠️ **FASE EXPERIMENTAL / PRE-RELEASE ALPHA (`1.0.1-alpha.10`)**  
 > Paquetes en desarrollo activo; las APIs pueden cambiar entre versiones menores. Consulta [CHANGELOG.md](CHANGELOG.md) para limitaciones conocidas.
 
 ## Benchmark de audio real: Spiking Heidelberg Digits (SHD, 5 semillas, época fija 12)

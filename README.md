@@ -13,9 +13,9 @@
 
 ---
 
-> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.6`)**
+> ⚠️ **EXPERIMENTAL PHASE / ALPHA PRE-RELEASE (`1.0.1-alpha.10`)**
 >
-> **This project and the `103KNN.Neuromorphic.*` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.6`).**
+> **This project and the `103KNN.Neuromorphic.*` / `103KNN.Temporal` NuGet packages are currently in an experimental phase (pre-release `1.0.1-alpha.10`).**
 > They implement novel neuromorphic architectures under active development.
 >
 > - **API Stability**: Breaking changes may occur in minor versions (`1.0.x` → `1.1.x`)
@@ -48,7 +48,7 @@
 
 ---
 
-## Measured Benchmarks (`1.0.1-alpha.6`)
+## Measured Benchmarks (`1.0.1-alpha.6` – `1.0.1-alpha.10`)
 
 ### 0. Real-Data Audio Benchmark: Spiking Heidelberg Digits (SHD, 5 Seeds, Frozen Epoch 12)
 
@@ -159,7 +159,7 @@ Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation
 
 ## Solution Structure
 
-- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.6`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
+- **Modular Neuromorphic NuGet Suite (`1.0.1-alpha.10`, `.NET 8.0 / 9.0 / 10.0`, zero dependencies):**
   - `103KNN.Neuromorphic.Core/` — Core pure-C# neuromorphic engine (`NeuromorphicFeedforwardNetwork`, `NeuromorphicTrainableNetwork`, `NeuromorphicModelPersistence`, `CognitiveLifNeuron`, `TimeToFirstSpikeEncoder`, `StdpSynapticTrainer`, plus cognitive `Reasoning/`, `Associative/`, and `Text/` modules).
   - `103KNN.Neuromorphic.Recurrent/` — Recurrent SNN (`NeuromorphicRecurrentNetwork`, `NeuromorphicRecurrentBPTT`, experimental: readout + finite-difference recurrent training).
   - `103KNN.Neuromorphic.Convolutional/` — Sparse 1D & 2D Convolutional SNN (`NeuromorphicConv1DNetwork`, `NeuromorphicConv2DNetwork`).
