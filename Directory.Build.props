@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <NeuromorphicPackageVersion>1.0.1-alpha.8</NeuromorphicPackageVersion>
+    <NeuromorphicPackageVersion>1.0.1-alpha.9</NeuromorphicPackageVersion>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 </Project>

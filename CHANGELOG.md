@@ -5,6 +5,12 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-alpha.9] - 2026-12-21
+
+### Fixed
+- **EN:** First automated release packing all 7 packages explicitly (`Core`, `Recurrent`, `Convolutional`, `Reservoir`, `Temporal`, `Tasks`, `Meta`) with `103KNN.*` enabled in `nuget.org` Trusted Publishing.
+- **ES:** Primera release automatizada empaquetando explícitamente los 7 paquetes (`Core`, `Recurrent`, `Convolutional`, `Reservoir`, `Temporal`, `Tasks`, `Meta`) con `103KNN.*` habilitado en Trusted Publishing de `nuget.org`.
+
 ## [1.0.1-alpha.8] - 2026-12-21
 
 ### Fixed
