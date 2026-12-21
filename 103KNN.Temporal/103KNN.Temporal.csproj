@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <RootNamespace>_103KNN.Temporal</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>103KNN.Temporal</PackageId>
+    <Version>$(NeuromorphicPackageVersion)</Version>
+    <Authors>Erisnel Lora Sugve</Authors>
+    <Company>sharkcode1001</Company>
+    <Copyright>Copyright (c) 2024-2026 Erisnel Lora Sugve</Copyright>
+    <Description>Opt-in multi-scale lazy event network with K log-spaced single-pole temporal compartments on the first hidden layer (K=3 default, K configurable), per-synapse per-compartment weights, shared Exp fast-path in dense fanout, unilateral firing, raw-logit cross-entropy + lazy Adam training, and zero-alloc frozen inference. Requires 103KNN.Neuromorphic.Core.</Description>
+    <PackageTags>snn;spiking-neural-network;neuromorphic;temporal;multi-tau;event-driven;edge-ai;dotnet;alpha;experimental;research</PackageTags>
+    <PackageProjectUrl>https://github.com/sharkcode1001/103KNN</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/sharkcode1001/103KNN</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <IsPackable>true</IsPackable>
+
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <DebugType>portable</DebugType>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <Deterministic>true</Deterministic>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.405" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\103KNN.Neuromorphic.Core\103KNN.Neuromorphic.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="103KNN.Neuromorphic.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

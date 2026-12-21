@@ -19,6 +19,7 @@
     <ProjectReference Include="..\103KNN.Neuromorphic.Recurrent\103KNN.Neuromorphic.Recurrent.csproj" />
     <ProjectReference Include="..\103KNN.Neuromorphic.Convolutional\103KNN.Neuromorphic.Convolutional.csproj" />
     <ProjectReference Include="..\103KNN.Neuromorphic.Reservoir\103KNN.Neuromorphic.Reservoir.csproj" />
+    <ProjectReference Include="..\103KNN.Temporal\103KNN.Temporal.csproj" />
     <ProjectReference Include="..\103KNN.Neuromorphic.Tasks\103KNN.Neuromorphic.Tasks.csproj" />
   </ItemGroup>
 
