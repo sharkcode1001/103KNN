@@ -58,6 +58,10 @@ dlldata.c
 # Benchmark Results
 BenchmarkDotNet.Artifacts/
 
+# External large SHD datasets (download via benchmarks/ShdBenchmark/README.md)
+datasets/standard/temporal/shd_*.h5
+datasets/standard/temporal/shd_*.h5.gz
+
 # .NET Core
 project.lock.json
 project.fragment.lock.json

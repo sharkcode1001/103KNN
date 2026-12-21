@@ -5,6 +5,36 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Opt-in package `103KNN.Temporal`** (unified version via `Directory.Build.props`, `$(NeuromorphicPackageVersion)` = `1.0.1-alpha.6`):
+  - Multi-scale lazy event network (`TemporalMultiTauNetwork`, `FrozenTemporalModel`, `TemporalStreamState`) with `K` log-spaced single-pole exponential compartments on layer 1 only (`K = 3` default: `τ = 0.05 / 0.25 / 1.25`, `K` configurable), per-synapse per-compartment weights (`w[in, hidden, K]`), unilateral firing, shared `Exp` fast-path in dense fanout, raw-logit cross-entropy + lazy Adam training (`lr = 0.003`), and `.103t` binary persistence.
+  - **Why & evidence (synthetic exact Order+Gap `5-H-4`, `2400/1000`, 5 fresh seeds `11, 29, 47, 83, 131`)**:
+    - Phase 1 confirmed `TrainEventsCrossEntropy + Lazy Adam (lr=0.003)` lifts the `H=64` base from `34.4 ± 4.2%` (`MSE+SGD`) to `51.7 ± 11.6%` (`p50 = 4.50 µs`, silence `0.0207 µs`).
+    - Phase 2B verified exact `K=1` numerical equivalence vs `NeuromorphicEventNetwork` (`maxDiff = 5.96E-08`, `0` hidden-count diff) and `K=1` accuracy `49.6 ± 7.9%`.
+    - Iso-parameter control (`1,284` params exact): `103KNN.Temporal K=3` (`H=64`, **`192` state floats — iso-parameter, NOT iso-state**) reaches **`70.5 ± 8.7%`** (`p50 = 6.90 µs`, silence `0.0189 µs`, shuffle `29.0%`) vs `Base H=128` (`128` state floats): `55.5 ± 17.5%` (`cap=32`, `7.86 µs`) / `58.6 ± 13.0%` (`cap=64`, `7.48 µs`).
+    - Ablations confirmed per-synapse-per-compartment weights are essential (`K=4` factored `w_ij·a_jk`: `44.1%`) and unilateral firing outperforms recalibrated bilateral (`K=4` bilateral `th=0.25`: `27.5%`, saturated at `cap=32`).
+  - **SHD Validation closure (`mini-batch=32`, `lr=1e-3`, 25 ep, seed 11, test untouched)**:
+    - Online `batch=1` collapsed on long SHD sequences (`1,688.2` events/sample, `100 ms` bins): `Base CE+Adam H=64` fell to `4.48%`, `Temporal K=3 H=64` fell `29.55% → 20.05%`.
+    - **`mini-batch=32` rescued the core base by `+51.1 pp`**: `Base CE+Adam H=64` (`K=1`, `tau=2.0s`, `46,164` params, `64` state floats) climbed to **`55.55%` @ ep 25** (still rising; timestamp shuffle **`6.56%`, −49.0 pp**; `p50 = 932.0 µs`, `200.0` hidden/sample, silence `0.0459 µs`), surpassing the `MSE+SGD` reference (`51.18%`).
+    - **`Base CE+Adam H=188` iso-parameter (`135,568` params vs `135,764` Rival MLP, `tau=2.0s`, `mini-batch=32`, `lr=1e-3`, 5 seeds) PASSED both SHD Val and Official Test** *(disclosure: `shd_test` was seen in the failed 2b run; this test run was a single frozen evaluation at fixed epoch 12 with no tuning afterwards)*:
+      - **Val (same speakers, fixed ep 12, no selection bias)**: **`64.38 ± 1.86%`** (`65.17 / 66.58 / 64.99 / 64.13 / 61.01`), paired `Δ = +1.95 ± 3.81 pp` vs Rival MLP (`62.43 ± 2.19%`: `60.64 / 61.68 / 63.03 / 60.39 / 66.40`), **wins `4/5` seeds**. Best-epoch checkpoint (`1..16`): **`67.00 ± 1.14%`**, `Δ = +4.57 ± 2.18 pp`, **wins `5/5`**.
+      - **Official Test (new speakers, fixed ep 12, frozen)**: **`62.15 ± 2.24%`** (`64.44 / 65.19 / 60.73 / 60.78 / 59.58`), paired **`Δ = +9.99 ± 2.93 pp`** vs Rival MLP (`52.16 ± 0.80%`: `51.86 / 50.93 / 53.22 / 51.99 / 52.78`), **wins `5/5` seeds** (`+6.80` to `+14.27 pp`). 103KNN dropped only `−2.23 pp` Val→Test vs `−10.27 pp` for the Rival MLP.
+      - **Test controls**: timestamp shuffle collapsed to **`7.36%`** avg (`6.85–7.73%`, **`−54.79 pp`**), silence **`0.0542 µs`** avg (`0.0488–0.0600 µs`). Honest dense-stream trade-off: `Hidden = 369.0–395.7 / 512`, `p50 = 1,327.1 µs` avg (`1,215.7–1,491.9 µs`, higher than a static dense matrix pass).
+    - Reference **`Base CE+Adam H=64`** (`46,164` params, `50 ep`, seed 11): **`56.77%` @ ep 45** (shuffle `9.01%`, `p50 = 478.8 µs`, silence `0.0358 µs`).
+    - **`Temporal K=3 H=64` did NOT beat `Base` on SHD**: with `tau=0.03/0.15/0.75s` (`135,764` params, `192` state floats) it peaked at `47.46%` @ ep 8 (`37.22%` @ ep 25, `−8.09 pp` vs `Base H=64`); extending the bank to include `tau=2.0s` (`tau=0.1/0.5/2.0s`, `WD=1e-4`) improved it to **`49.85%` @ ep 4** (`41.94%` @ ep 25, shuffle `9.26%`, `p50 = 770.8 µs`, silence `0.0339 µs`), still **`−5.70 pp` vs `Base H=64`**. `103KNN.Temporal` is therefore closed as **validated on synthetic iso-parameter only**.
+- **Opt-in native mini-batch API in `NeuromorphicEventNetwork`** (`BeginMiniBatch`, `AccumulateEventsCrossEntropy`, `ApplyMiniBatchAdam`): added because `mini-batch=32` lifted `Base CE+Adam` on long SHD sequences from `4.48%` to `55.55%`. Zero overhead on frozen inference and existing APIs.
+- **Resumen en español (`[Unreleased]`)**:
+  - **Paquete opt-in `103KNN.Temporal`** (`K=3` por defecto, `tau=0,05/0,25/1,25`, pesos `w[in, hidden, K]`, disparo unilateral, `Exp` compartido en fanout denso, persistencia binaria `103T`). Validado en sintético Orden+Hueco iso-parámetro (`1.284` params, `192` floats de estado vs `128` en la base — **iso-parámetro, NO iso-estado**): **`70,5 ± 8,7%`** frente a `55,5 ± 17,5%` (`cap=32`) / `58,6 ± 13,0%` (`cap=64`). No supera a la base de un solo `τ` en SHD real (`47,46%` con `0,03/0,15/0,75 s`; `49,85%` con `0,1/0,5/2,0 s` + `WD=1e-4`).
+  - **API opt-in de `mini-batch` nativo en `NeuromorphicEventNetwork`** (`BeginMiniBatch`, `AccumulateEventsCrossEntropy`, `ApplyMiniBatchAdam`) + flags de ablación (`useMembraneDecayForTrace`, `activityPenalty`).
+  - **SHD (`Base CE+Adam H=188`, `135.568` params vs Rival MLP `135.764` params, `tau=2,0 s`, `mini-batch=32`, `lr=1e-3`, época fija 12, 5 semillas)** — *divulgación: `shd_test` fue visto en la corrida fallida de 2b; evaluación única congelada sin ajuste posterior*:
+    - **Val (mismos hablantes):** Rival `62,43 ± 2,19%` | 103KNN **`64,38 ± 1,86%`** | `Δ = +1,95 ± 3,81 pp` | gana `4/5` (mejor época `67,00 ± 1,14%`, `5/5`).
+    - **Test oficial (hablantes nuevos):** Rival `52,16 ± 0,80%` | 103KNN **`62,15 ± 2,24%`** | **`Δ = +9,99 ± 2,93 pp`** | gana `5/5` (`+6,80` a `+14,27 pp`).
+    - **Controles:** shuffle en test `7,36%` (`−54,79 pp`), silencio `0,0542 µs`, `p50` en ráfaga densa `1.327,1 µs` (mayor que un paso denso estático de MLP).
+  - **Harness reproducible:** `benchmarks/ShdBenchmark/` (sin datasets en git).
+- **Optional ablation flags on `NeuromorphicEventNetwork.TrainEventsCrossEntropy`**: added backwards-compatible `useMembraneDecayForTrace = true` and `activityPenalty = 0f` defaults.
+
 ## [1.0.1-alpha.6] - 2026-12-15
 
 ### Added

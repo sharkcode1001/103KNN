@@ -1,3 +1,5 @@
+[Español](README.es.md) | **English**
+
 # 103KNN Neural Studio
 
 ![NuGet Version](https://img.shields.io/nuget/vpre/103KNN.Neuromorphic?label=NuGet%20Pre-release)
@@ -47,6 +49,30 @@
 ---
 
 ## Measured Benchmarks (`1.0.1-alpha.6`)
+
+### 0. Real-Data Audio Benchmark: Spiking Heidelberg Digits (SHD, 5 Seeds, Frozen Epoch 12)
+
+> "At iso-parameters, 103KNN outperforms the multi-tau kernel MLP on SHD: +2 pp on validation and +10 pp with new speakers, nearly free silence; dense-burst latency is still higher."
+
+Reproducible harness: [`benchmarks/ShdBenchmark`](benchmarks/ShdBenchmark/README.md) (`100 ms` full-duration binning, `mini-batch = 32`, `lr = 1e-3`, `tau = 2.0 s`, fixed epoch `12`).  
+**Disclosure:** `shd_test` was previously seen in the failed 2b run; this test run was a single frozen evaluation with no post-test tuning.
+
+- `103KNN Base CE+Adam H=188`: `135,568` params (`700 → 188 → 20`), `188` state floats.
+- `Rival MLP`: `135,764` params (`2100 → 64 → 20`) on 3-`τ` exponential-weighted channel counts (`τ = 0.03 / 0.15 / 0.75 s`).
+
+| Seed | Rival Val % | 103KNN Val % | Δ Val | Rival Test % | 103KNN Test % | Δ Test | Test Shuf % | p50 (µs) | Sil (µs) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 11 | 60.64 | 65.17 | +4.54 | 51.86 | 64.44 | +12.59 | 7.60 | 1,491.9 | 0.0580 |
+| 29 | 61.68 | 66.58 | +4.90 | 50.93 | 65.19 | +14.27 | 7.33 | 1,215.7 | 0.0503 |
+| 47 | 63.03 | 64.99 | +1.96 | 53.22 | 60.73 | +7.51 | 7.73 | 1,220.6 | 0.0488 |
+| 83 | 60.39 | 64.13 | +3.74 | 51.99 | 60.78 | +8.79 | 7.29 | 1,226.3 | 0.0540 |
+| 131 | 66.40 | 61.01 | −5.40 | 52.78 | 59.58 | +6.80 | 6.85 | 1,480.9 | 0.0600 |
+
+- **Val (same speakers, fixed ep 12):** Rival `62.43 ± 2.19%` | 103KNN `64.38 ± 1.86%` | `Δ = +1.95 ± 3.81 pp` | Wins `4/5`.
+- **Official Test (new speakers, fixed ep 12):** Rival `52.16 ± 0.80%` | 103KNN `62.15 ± 2.24%` | `Δ = +9.99 ± 2.93 pp` | Wins `5/5`.
+- **Controls:** test timestamp shuffle `7.36%` (`−54.79 pp`), silence `0.0542 µs` (`0` hidden ops), dense-burst `p50 = 1,327.1 µs` (higher than a static dense MLP pass).
+
+---
 
 Reproducible C# benchmarks in `benchmarks/BenchmarkRunner` (`dotnet run -c Release --project benchmarks/BenchmarkRunner -- --pareto`, `--batch-size`, and `--events`), run on **Windows x64 (.NET 10.0, 8 logical CPU cores)**.
 
@@ -140,7 +166,7 @@ Synthetic regression (`70/15/15` split, shared seeds `103, 202, 307`, validation
   - `103KNN.Neuromorphic.Reservoir/` — Liquid State Machine / Echo State Network (`NeuromorphicReservoirNetwork`) with Ridge Regression and online RLS readout learning.
   - `103KNN.Neuromorphic.Tasks/` — Task-specific network factories (`NeuromorphicTasks`: Anomaly Detection, Forecasting, Keyword Spotting, Gesture Classification, Tabular Classification, Regression, Edge Classifier).
   - `103KNN.Neuromorphic.Meta/` — Meta-package (`103KNN.Neuromorphic`) referencing all 5 modular packages.
-  - `103KNN.Neuromorphic/` — Legacy monolithic project (`103KNN.Neuromorphic.Legacy`, non-packable, kept for reference).
+  - `legacy/103KNN.Neuromorphic/` — Legacy monolithic project (`103KNN.Neuromorphic.Legacy`, non-packable, kept for reference).
 - `103KNN/` — WPF Studio application (`.NET 10`, `MainWindow`, `InteractiveNetCanvas`, `TrainingLossChart`, `BenchmarkBarChart`, `ModelTrainerEngine`, `TabularTreeEnsemble`, `NeuralApiServer`).
 - `103KNN.Neuromorphic.Tests/` — xUnit test suite covering Core, Recurrent, Convolutional, Reservoir, and Tasks.
 - `benchmarks/` — BenchmarkDotNet suite (`BenchmarkRunner/`, `run_benchmarks.cs`).
