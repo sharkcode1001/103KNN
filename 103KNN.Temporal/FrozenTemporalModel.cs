@@ -17,7 +17,7 @@ public sealed class TemporalStreamState
     internal readonly float[] LastTOut;     // [outDim]
     internal readonly float[] OutCache;     // [outDim]
     internal readonly float[] ExpBuf;       // [K]
-    internal readonly GradedEvent[] HidBuf;
+    internal GradedEvent[] HidBuf;
     internal bool HasAnyEvent1;
     internal float GlobalLastT1;
     private readonly float _baseTheta;
@@ -79,6 +79,7 @@ public sealed class FrozenTemporalModel
     private readonly float _adaptRate;
     private readonly float _refPeriod;
     private readonly int _maxHiddenEvents;
+    private readonly float _thresholdDecayRate;
 
     public int InputDim => _inDim;
     public int HiddenDim => _hidDim;
@@ -86,11 +87,22 @@ public sealed class FrozenTemporalModel
     public int CompartmentCount => _k;
     public int ParameterCount => _w1.Length + _b1.Length + _w2.Length + _b2.Length;
     public int HiddenStateFloats => _hidDim * _k;
+    public float ThresholdDecayRate => _thresholdDecayRate;
+    public ReadOnlySpan<float> Lambdas => _lambdas;
+
+    internal void CopyWeightsTo(Span<float> w1, Span<float> b1, Span<float> w2, Span<float> b2)
+    {
+        _w1.CopyTo(w1);
+        _b1.CopyTo(b1);
+        _w2.CopyTo(w2);
+        _b2.CopyTo(b2);
+    }
 
     internal FrozenTemporalModel(
         int inDim, int hidDim, int outDim,
         float[] lambdas, float[] w1, float[] b1, float[] w2, float[] b2,
-        float outDecayRate, float baseTheta, float adaptRate, float refPeriod, int maxHiddenEvents)
+        float outDecayRate, float baseTheta, float adaptRate, float refPeriod, int maxHiddenEvents,
+        float thresholdDecayRate = 0f)
     {
         _inDim = inDim;
         _hidDim = hidDim;
@@ -106,6 +118,7 @@ public sealed class FrozenTemporalModel
         _adaptRate = adaptRate;
         _refPeriod = refPeriod;
         _maxHiddenEvents = maxHiddenEvents;
+        _thresholdDecayRate = thresholdDecayRate;
     }
 
     public TemporalStreamState CreateState()
@@ -136,6 +149,8 @@ public sealed class FrozenTemporalModel
         {
             var ev = events[e];
             int src = ev.Source;
+            if ((uint)src >= (uint)_inDim)
+                throw new ArgumentOutOfRangeException(nameof(events), $"Event source {src} is outside [0, {_inDim - 1}].");
             float t = ev.Timestamp;
             float x = ev.Amplitude * ev.Polarity;
 
@@ -175,15 +190,24 @@ public sealed class FrozenTemporalModel
                         sum += sv;
                     }
                 }
-                if (doDecay) lastT1[j] = t;
+                if (doDecay)
+                {
+                    lastT1[j] = t;
+                    if (_thresholdDecayRate > 0f && th1[j] > _baseTheta)
+                        th1[j] = _baseTheta + (th1[j] - _baseTheta) * MathF.Exp(-dt * _thresholdDecayRate);
+                }
                 synOps++;
                 neuronsUpdated++;
 
                 float th = th1[j];
                 if (sum >= th && (_maxHiddenEvents <= 0 || hidCount < _maxHiddenEvents))
                 {
-                    if (hidCount < hidBuf.Length)
-                        hidBuf[hidCount++] = new GradedEvent(j, t, sum, 1);
+                    if (hidCount >= hidBuf.Length)
+                    {
+                        Array.Resize(ref state.HidBuf, hidBuf.Length * 2);
+                        hidBuf = state.HidBuf;
+                    }
+                    hidBuf[hidCount++] = new GradedEvent(j, t, sum, 1);
                     if (k == 1)
                     {
                         s[j] -= th;
@@ -259,6 +283,7 @@ public sealed class FrozenTemporalModel
                 for (int i = 0; i < _b1.Length; i++) bw.Write(_b1[i]);
                 for (int i = 0; i < _w2.Length; i++) bw.Write(_w2[i]);
                 for (int i = 0; i < _b2.Length; i++) bw.Write(_b2[i]);
+                if (_thresholdDecayRate > 0f) bw.Write(_thresholdDecayRate);
             }
             File.Move(tmp, filePath, overwrite: true);
         }
@@ -301,7 +326,8 @@ public sealed class FrozenTemporalModel
         for (int i = 0; i < w2.Length; i++) w2[i] = br.ReadSingle();
         var b2 = new float[outDim];
         for (int i = 0; i < b2.Length; i++) b2[i] = br.ReadSingle();
+        float thDecay = (fs.Position + sizeof(float) <= fs.Length) ? br.ReadSingle() : 0f;
 
-        return new FrozenTemporalModel(inDim, hidDim, outDim, lambdas, w1, b1, w2, b2, outDecay, baseTheta, adaptRate, refPeriod, maxHidden);
+        return new FrozenTemporalModel(inDim, hidDim, outDim, lambdas, w1, b1, w2, b2, outDecay, baseTheta, adaptRate, refPeriod, maxHidden, thDecay);
     }
 }
