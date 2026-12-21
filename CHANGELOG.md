@@ -5,6 +5,12 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-alpha.10] - 2026-12-21
+
+### Fixed
+- **EN:** Added `<IsPackable>true</IsPackable>` to `Core`, `Recurrent`, `Convolutional`, `Reservoir`, and `Tasks` `.csproj` files (previously uncommitted) so all 7 packages are packed and published together to `nuget.org`.
+- **ES:** Se añadió `<IsPackable>true</IsPackable>` a los `.csproj` de `Core`, `Recurrent`, `Convolutional`, `Reservoir` y `Tasks` (antes sin comitear) para que los 7 paquetes se empaqueten y publiquen juntos en `nuget.org`.
+
 ## [1.0.1-alpha.9] - 2026-12-21
 
 ### Fixed
