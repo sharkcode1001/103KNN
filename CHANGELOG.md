@@ -5,6 +5,12 @@ All notable changes to 103KNN Neuromorphic packages will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1-alpha.8] - 2026-12-21
+
+### Fixed
+- **EN:** Switched `.github/workflows/release.yml` to `dotnet pack 103KNN.slnx` so the new opt-in `103KNN.Temporal` package is packed and published automatically via Trusted Publishing (it was omitted in `v1.0.1-alpha.7`).
+- **ES:** Se cambió `.github/workflows/release.yml` a `dotnet pack 103KNN.slnx` para que el nuevo paquete opt-in `103KNN.Temporal` se empaquete y publique automáticamente vía Trusted Publishing (se omitió en `v1.0.1-alpha.7`).
+
 ## [1.0.1-alpha.7] - 2026-12-21
 
 ### Added
